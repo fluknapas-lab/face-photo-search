@@ -1,9 +1,10 @@
 /******************************************************
  * เว็บค้นหารูปนักเรียนด้วยใบหน้า — ฝั่ง Google Apps Script
  * ----------------------------------------------------
- * ไม่ต้องแก้โค้ด ตั้งค่าทุกอย่างจากหน้าแอดมิน (เปิดลิงก์ /exec)
+ * มีไฟล์นี้ไฟล์เดียว ไม่ต้องแก้โค้ด
+ * ตั้งค่าทุกอย่างจากหน้า "สำหรับแอดมิน" บนเว็บ GitHub Pages
  *  - เข้าครั้งแรกจะให้ตั้งรหัสแอดมิน
- *  - แปะลิงก์โฟลเดอร์ Google Drive เพื่อเพิ่มรูป
+ *  - เพิ่มกิจกรรมด้วยชื่อ + ลิงก์โฟลเดอร์ Google Drive
  *
  * (ไม่บังคับ) Script Properties ที่รองรับ:
  *   SITE_TITLE       ชื่อเว็บ
@@ -37,15 +38,37 @@ function doGet(e) {
     }
     return ContentService.createTextOutput(body).setMimeType(ContentService.MimeType.JSON);
   }
-  const t = HtmlService.createTemplateFromFile('Admin');
-  t.siteTitle = siteTitle_();
-  return t.evaluate()
-    .setTitle(siteTitle_() + ' (แอดมิน)')
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+  const site = cfg_('PUBLIC_SITE_URL', 'https://fluknapas-lab.github.io/face-photo-search/');
+  return HtmlService.createHtmlOutput(
+    '<p style="font-family:sans-serif">ระบบทำงานอยู่ — หน้าแอดมินอยู่ที่ <a target="_blank" href="' + site + 'admin.html">' + site + 'admin.html</a></p>')
+    .setTitle(siteTitle_());
 }
 
-function include(name) {
-  return HtmlService.createHtmlOutputFromFile(name).getContent();
+/** API สำหรับหน้าแอดมินบน GitHub Pages (POST ข้อความ JSON) */
+function doPost(e) {
+  let out;
+  try {
+    const b = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    const k = b.key;
+    let data;
+    switch (b.action) {
+      case 'status':       data = adminStatus(); break;
+      case 'setup':        data = adminSetup(b.newKey); break;
+      case 'list':         data = adminListEvents(k); break;
+      case 'addFolder':    data = adminAddFolder(k, b.link, b.name); break;
+      case 'removeFolder': data = adminRemoveFolder(k, b.id); break;
+      case 'share':        data = adminShareFolder(k, b.id); break;
+      case 'pending':      data = adminPending(k, b.id); break;
+      case 'image':        data = adminGetImage(k, b.fileId); break;
+      case 'save':         data = adminSaveBatch(k, b.id, b.entries); break;
+      case 'reset':        data = adminResetEvent(k, b.id); break;
+      default: throw new Error('unknown action');
+    }
+    out = { data: data };
+  } catch (err) {
+    out = { error: String(err && err.message || err) };
+  }
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
 }
 
 /* ================= ส่วนที่ผู้ปกครองเรียกใช้ ================= */
@@ -95,12 +118,12 @@ function adminListEvents(key) {
     Object.keys(idx.files).forEach(function (id) {
       if (ids[id]) { done++; faces += idx.files[id].f.length; }
     });
-    return { id: ev.id, name: ev.name, total: images.length, done: done, pending: images.length - done, faces: faces, shared: isShared_(folder) };
+    return { id: ev.id, name: ev.name, total: images.length, done: done, pending: images.length - done, faces: faces, shared: isShared_(folder), removable: ev.source === ev.id };
   });
   const sources = sources_().map(function (s) {
     let name = '(เปิดโฟลเดอร์ไม่ได้)';
     try { name = DriveApp.getFolderById(s.id).getName(); } catch (e) {}
-    return { id: s.id, type: s.type, name: name };
+    return { id: s.id, type: s.type, name: s.name || name };
   });
   return { events: out, sources: sources, url: cfg_('PUBLIC_SITE_URL'), api: ScriptApp.getService().getUrl() };
 }
@@ -110,7 +133,7 @@ function adminListEvents(key) {
  *  - ถ้าในโฟลเดอร์มีรูป → นับเป็น 1 งาน
  *  - ถ้าไม่มีรูปแต่มีโฟลเดอร์ย่อย → เป็นโฟลเดอร์หลัก (โฟลเดอร์ย่อยแต่ละอัน = 1 งาน ระบบเจองานใหม่เอง)
  */
-function adminAddFolder(key, link) {
+function adminAddFolder(key, link, name) {
   checkKey_(key);
   const id = parseFolderId_(link);
   if (!id) throw new Error('ลิงก์ไม่ถูกต้อง ให้คัดลอกลิงก์โฟลเดอร์จาก Google Drive');
@@ -125,12 +148,15 @@ function adminAddFolder(key, link) {
   lock.waitLock(10000);
   try {
     const list = sources_().filter(function (s) { return s.id !== id; });
-    list.push({ id: id, type: type });
+    const entry = { id: id, type: type };
+    name = String(name || '').trim().slice(0, 100);
+    if (name) entry.name = name;
+    list.push(entry);
     props_().setProperty('FOLDERS', JSON.stringify(list));
   } finally {
     lock.releaseLock();
   }
-  return { id: id, name: folder.getName(), type: type, shared: isShared_(folder) };
+  return { id: id, name: name || folder.getName(), type: type, shared: isShared_(folder) };
 }
 
 function adminRemoveFolder(key, id) {
@@ -234,7 +260,7 @@ function adminResetEvent(key, eventId) {
 function checkKey_(key) {
   const k = cfg_('ADMIN_KEY');
   if (!k) throw new Error('ยังไม่ได้ตั้งรหัสแอดมิน');
-  if (!key || key !== k) throw new Error('รหัสแอดมินไม่ถูกต้อง');
+  if (!key || key !== k) { Utilities.sleep(1000); throw new Error('รหัสแอดมินไม่ถูกต้อง'); }
 }
 
 function parseFolderId_(link) {
@@ -259,22 +285,22 @@ function sources_(withoutLegacy) {
 function allEvents_() {
   const out = [];
   const seen = {};
-  function add(f) {
+  function add(f, source, customName) {
     const id = f.getId();
     if (seen[id]) return;
     seen[id] = true;
-    out.push({ id: id, name: f.getName(), created: f.getDateCreated().getTime() });
+    out.push({ id: id, name: customName || f.getName(), created: f.getDateCreated().getTime(), source: source });
   }
   sources_().forEach(function (s) {
     let folder;
     try { folder = DriveApp.getFolderById(s.id); if (folder.isTrashed()) return; } catch (e) { return; }
-    if (s.type === 'event') { add(folder); return; }
+    if (s.type === 'event') { add(folder, s.id, s.name); return; }
     const it = folder.getFolders();
     while (it.hasNext()) {
       const sub = it.next();
-      if (!sub.isTrashed()) add(sub);
+      if (!sub.isTrashed()) add(sub, s.id);
     }
-    if (folder.searchFiles("mimeType contains 'image/' and trashed = false").hasNext()) add(folder);
+    if (folder.searchFiles("mimeType contains 'image/' and trashed = false").hasNext()) add(folder, s.id, s.name);
   });
   out.sort(function (a, b) { return b.created - a.created; });
   return out;

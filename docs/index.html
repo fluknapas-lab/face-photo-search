@@ -54,11 +54,11 @@
 <body>
 <header>
   <h1 id="siteTitle">ค้นหารูปลูกด้วยใบหน้า</h1>
-  <p>อัปโหลดรูปหน้าลูก 1 รูป ระบบจะหารูปของลูกในงานที่เลือกให้</p>
+  <p>อัปโหลดรูปหน้าลูก 1 รูป ระบบจะหารูปของลูกในกิจกรรมที่เลือกให้</p>
 </header>
 <main>
   <section class="card">
-    <span class="step">1. เลือกงาน</span>
+    <span class="step">1. เลือกกิจกรรม</span>
     <select id="eventSel"><option>กำลังโหลด…</option></select>
   </section>
 
@@ -90,7 +90,7 @@
   </section>
 
   <p class="privacy">🔒 รูปที่ใช้ค้นหาถูกประมวลผลบนเครื่องของคุณเท่านั้น ไม่มีการส่งหรือบันทึกไว้ที่ใด</p>
-  <p class="privacy"><a id="adminLink" href="#" target="_blank" rel="noopener" style="color:var(--muted)">⚙️ สำหรับแอดมิน</a></p>
+  <p class="privacy"><a id="adminLink" href="admin.html" style="color:var(--muted)">⚙️ สำหรับแอดมิน</a></p>
 </main>
 
 <div id="lightbox" hidden>
@@ -122,9 +122,6 @@
     return data;
   }
 
-  if (API_URL && API_URL.indexOf('ใส่') < 0) $('adminLink').href = API_URL;
-  else $('adminLink').hidden = true;
-
   const thumb = function (id, w) { return 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(id) + '&sz=w' + w; };
   const dlUrl = function (id) { return 'https://drive.google.com/uc?export=download&id=' + encodeURIComponent(id); };
   const viewUrl = function (id) { return 'https://drive.google.com/file/d/' + encodeURIComponent(id) + '/view'; };
@@ -142,14 +139,14 @@
     if (res.title) { $('siteTitle').textContent = res.title; document.title = res.title; }
     const sel = $('eventSel');
     if (!S.events.length) {
-      sel.innerHTML = '<option>ยังไม่มีงานที่เปิดให้ค้นหา</option>';
+      sel.innerHTML = '<option>ยังไม่มีกิจกรรมที่เปิดให้ค้นหา</option>';
       sel.disabled = true;
       return;
     }
     let html = S.events.map(function (ev) { return '<option value="' + esc(ev.id) + '">' + esc(ev.name) + '</option>'; }).join('');
-    if (S.events.length > 1) html += '<option value="' + ALL + '">ค้นหาทุกงาน</option>';
+    if (S.events.length > 1) html += '<option value="' + ALL + '">ค้นหาทุกกิจกรรม</option>';
     sel.innerHTML = html;
-  }).catch(function (e) { status('โหลดรายชื่องานไม่ได้: ' + esc(errMsg(e)), true); });
+  }).catch(function (e) { status('โหลดรายชื่อกิจกรรมไม่ได้: ' + esc(errMsg(e)), true); });
 
   $('eventSel').addEventListener('change', function () { if (S.query) search(); });
   $('thr').addEventListener('input', function () { if (S.lastResults) render(); });
@@ -209,7 +206,7 @@
       for (let k = 0; k < ids.length; k++) {
         const id = ids[k];
         if (!S.indexes[id]) {
-          status('<span class="spin"></span>กำลังโหลดข้อมูลรูปของงาน… (' + (k + 1) + '/' + ids.length + ')');
+          status('<span class="spin"></span>กำลังโหลดข้อมูลรูปของกิจกรรม… (' + (k + 1) + '/' + ids.length + ')');
           S.indexes[id] = await api('index', { id: id });
         }
       }

@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>แอดมิน — ค้นหารูปลูกด้วยใบหน้า</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+  :root { --bg:#f6f3ee; --card:#fff; --ink:#2b2a28; --muted:#7a756d; --accent:#2f6f5e; --accent2:#e9f2ef; --line:#e6e0d6; --warn:#b4542d; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:'Sarabun',system-ui,sans-serif; background:var(--bg); color:var(--ink); font-size:16px; line-height:1.5; }
+  main { max-width:980px; margin:0 auto; padding:24px 20px 60px; }
+  .top { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; }
+  h1 { margin:0; font-size:24px; }
+  h2 { margin:0 0 6px; font-size:18px; }
+  a { color:var(--accent); }
+  .sub { color:var(--muted); margin:4px 0 16px; font-size:15px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:14px; }
+  input[type=text], input[type=password] { font:inherit; padding:9px 12px; border:1px solid var(--line); border-radius:10px; background:#fff; min-width:0; }
+  button { font:inherit; padding:8px 14px; border-radius:10px; border:1px solid var(--line); background:#fff; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  button.small { padding:4px 10px; font-size:14px; }
+  button:disabled { opacity:.5; cursor:default; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .form { display:grid; grid-template-columns:1fr 2fr auto; gap:8px; }
+  @media (max-width:640px) { .form { grid-template-columns:1fr; } }
+  table { width:100%; border-collapse:collapse; font-size:15px; }
+  th, td { text-align:left; padding:9px 6px; border-bottom:1px solid #eee; vertical-align:top; }
+  th { color:var(--muted); font-weight:600; font-size:13px; }
+  td.n, th.n { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  td.act { text-align:right; white-space:nowrap; }
+  .pend { color:var(--warn); font-weight:700; }
+  .ok { color:var(--accent); }
+  .warn { color:var(--warn); font-size:13px; }
+  .msg { margin-top:8px; font-size:14px; min-height:20px; }
+  .err { color:var(--warn); }
+  .bar { height:10px; background:#eee; border-radius:6px; overflow:hidden; }
+  #barFill { height:100%; width:0; background:var(--accent); transition:width .2s; }
+  #progText { margin-top:6px; font-size:14px; color:var(--muted); }
+  #log { background:#1f1f1f; color:#ddd; font-size:12px; padding:10px; border-radius:8px; max-height:200px; overflow:auto; white-space:pre-wrap; margin:0; }
+  .scroll { overflow-x:auto; }
+</style>
+</head>
+<body>
+<main>
+  <div class="top">
+    <h1>แอดมิน</h1>
+    <div class="row"><a href="./">← หน้าค้นหารูป</a><button class="small" id="logout" hidden>ออกจากระบบ</button></div>
+  </div>
+  <p class="sub">เพิ่มกิจกรรมด้วยลิงก์โฟลเดอร์ Google Drive แล้วกดสร้างดัชนีใบหน้า (เปิดหน้านี้ค้างไว้จนเสร็จ)</p>
+
+  <section class="card" id="loading">กำลังเชื่อมต่อ…</section>
+
+  <section class="card" id="setup" hidden>
+    <h2>ตั้งรหัสแอดมินครั้งแรก</h2>
+    <p class="sub" style="margin-top:0">ใช้รหัสนี้เข้าหน้าแอดมินครั้งต่อไป อย่างน้อย 6 ตัวอักษร</p>
+    <div class="row">
+      <input type="password" id="newKey" placeholder="รหัสแอดมินใหม่">
+      <input type="password" id="newKey2" placeholder="พิมพ์รหัสอีกครั้ง">
+      <button class="primary" id="setupBtn">ตั้งรหัส</button>
+    </div>
+    <div class="msg err" id="setupErr"></div>
+  </section>
+
+  <section class="card" id="login" hidden>
+    <h2>เข้าสู่ระบบ</h2>
+    <div class="row">
+      <input type="password" id="key" placeholder="รหัสแอดมิน">
+      <button class="primary" id="loginBtn">เข้าสู่ระบบ</button>
+    </div>
+    <div class="msg err" id="loginErr"></div>
+  </section>
+
+  <div id="panel" hidden>
+    <section class="card">
+      <h2>เพิ่มกิจกรรม</h2>
+      <p class="sub" style="margin-top:0">ใน Google Drive คลิกขวาที่โฟลเดอร์รูปของกิจกรรม → แชร์ → คัดลอกลิงก์ แล้วนำมาแปะ</p>
+      <div class="form">
+        <input type="text" id="evName" placeholder="ชื่อกิจกรรม เช่น กีฬาสี 2569">
+        <input type="text" id="evLink" placeholder="https://drive.google.com/drive/folders/...">
+        <button class="primary" id="addBtn">เพิ่มกิจกรรม</button>
+      </div>
+      <div class="msg" id="addMsg"></div>
+    </section>
+
+    <section class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <h2 style="margin:0">กิจกรรมทั้งหมด</h2>
+        <div class="row">
+          <button class="primary" id="runAll">สร้างดัชนีรูปใหม่ทุกกิจกรรม</button>
+          <button id="refresh">รีเฟรช</button>
+          <button id="stop" hidden>หยุด</button>
+        </div>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>กิจกรรม</th><th class="n">รูป</th><th class="n">ทำแล้ว</th><th class="n">รอทำ</th><th class="n">ใบหน้า</th><th></th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <div id="roots" class="sub" style="margin:10px 0 0"></div>
+    </section>
+
+    <section class="card" id="progress" hidden>
+      <div class="bar"><div id="barFill"></div></div>
+      <div id="progText"></div>
+    </section>
+
+    <section class="card">
+      <pre id="log">พร้อม</pre>
+    </section>
+  </div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7/dist/face-api.js"></script>
+<script src="config.js"></script>
+<script src="face-core.js"></script>
+<script>
+  const $ = function (id) { return document.getElementById(id); };
+  const API_URL = (window.FACE_CONFIG && window.FACE_CONFIG.API_URL) || '';
+  let KEY = '';
+  let busy = false, stopFlag = false;
+  let events = [];
+
+  function store(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} }
+  function load(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+
+  async function call(action, payload) {
+    if (!API_URL || API_URL.indexOf('ใส่') >= 0) throw new Error('ยังไม่ได้ตั้ง API_URL ใน config.js');
+    const body = JSON.stringify(Object.assign({ action: action, key: KEY }, payload || {}));
+    let r;
+    try {
+      r = await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: body });
+    } catch (e) {
+      throw new Error('เชื่อมต่อ Apps Script ไม่ได้ ตรวจว่า Deploy เป็น Web app และตั้ง Who has access เป็น Anyone');
+    }
+    if (!r.ok) throw new Error('เซิร์ฟเวอร์ตอบกลับผิดพลาด (' + r.status + ')');
+    const d = await r.json();
+    if (d.error) throw new Error(d.error);
+    return d.data;
+  }
+
+  function show(id) {
+    ['loading', 'setup', 'login', 'panel'].forEach(function (x) { $(x).hidden = x !== id; });
+    $('logout').hidden = id !== 'panel';
+  }
+
+  function log(msg) {
+    const el = $('log');
+    const t = new Date().toLocaleTimeString('th-TH');
+    el.textContent = (el.textContent === 'พร้อม' ? '' : el.textContent + '\n') + '[' + t + '] ' + msg;
+    el.scrollTop = el.scrollHeight;
+  }
+
+  // เริ่มต้น
+  call('status').then(function (st) {
+    if (st.needSetup) { show('setup'); return; }
+    show('login');
+    const saved = load('faceAdminKey');
+    if (saved) { $('key').value = saved; login(); }
+  }).catch(function (e) {
+    $('loading').innerHTML = '<span class="err">' + esc(errMsg(e)) + '</span>';
+  });
+
+  $('setupBtn').addEventListener('click', async function () {
+    const a = $('newKey').value.trim(), b = $('newKey2').value.trim();
+    $('setupErr').textContent = '';
+    if (a.length < 6) { $('setupErr').textContent = 'รหัสต้องยาวอย่างน้อย 6 ตัวอักษร'; return; }
+    if (a !== b) { $('setupErr').textContent = 'รหัสสองช่องไม่ตรงกัน'; return; }
+    try {
+      await call('setup', { newKey: a });
+      $('key').value = a;
+      show('login');
+      login();
+    } catch (e) { $('setupErr').textContent = errMsg(e); }
+  });
+
+  $('loginBtn').addEventListener('click', login);
+  $('key').addEventListener('keydown', function (e) { if (e.key === 'Enter') login(); });
+  $('logout').addEventListener('click', function () {
+    if (busy) return;
+    store('faceAdminKey', null);
+    KEY = '';
+    $('key').value = '';
+    show('login');
+  });
+
+  async function login() {
+    KEY = $('key').value.trim();
+    $('loginErr').textContent = '';
+    if (!KEY) { $('loginErr').textContent = 'ใส่รหัสแอดมินก่อน'; return; }
+    $('loginBtn').disabled = true;
+    try {
+      await refresh();
+      store('faceAdminKey', KEY);
+      show('panel');
+      log('กำลังโหลดโมเดลหาใบหน้า…');
+      FaceCore.load().then(function () { log('โหลดโมเดลเสร็จ พร้อมสร้างดัชนี'); })
+        .catch(function (e) { log('โหลดโมเดลไม่ได้: ' + errMsg(e)); });
+    } catch (e) {
+      $('loginErr').textContent = errMsg(e);
+      store('faceAdminKey', null);
+    } finally {
+      $('loginBtn').disabled = false;
+    }
+  }
+
+  async function refresh() {
+    const res = await call('list');
+    events = res.events;
+    renderRows();
+    const roots = (res.sources || []).filter(function (s) { return s.type === 'root'; });
+    $('roots').innerHTML = roots.length
+      ? 'โฟลเดอร์หลัก (โฟลเดอร์ย่อยเป็นกิจกรรมอัตโนมัติ): ' + roots.map(function (s) {
+          return esc(s.name) + ' <button class="small" data-remove="' + esc(s.id) + '">เอาออก</button>';
+        }).join(' · ')
+      : '';
+  }
+
+  function renderRows() {
+    if (!events.length) {
+      $('rows').innerHTML = '<tr><td colspan="6" style="color:var(--muted)">ยังไม่มีกิจกรรม เพิ่มกิจกรรมด้านบนเพื่อเริ่ม</td></tr>';
+      return;
+    }
+    $('rows').innerHTML = events.map(function (ev, i) {
+      return '<tr><td><a target="_blank" rel="noopener" href="https://drive.google.com/drive/folders/' + esc(ev.id) + '">' + esc(ev.name) + '</a>' +
+        (ev.shared ? '' : '<br><span class="warn">⚠️ ยังไม่ได้แชร์ ผู้ปกครองจะดูรูปไม่ได้</span> <button class="small" data-share="' + i + '">เปิดแชร์</button>') +
+        '</td><td class="n">' + ev.total + '</td><td class="n ok">' + ev.done + '</td>' +
+        '<td class="n ' + (ev.pending ? 'pend' : '') + '">' + ev.pending + '</td><td class="n">' + ev.faces + '</td>' +
+        '<td class="act"><button class="small" data-run="' + i + '"' + (ev.pending ? '' : ' disabled') + '>ทำรูปใหม่</button> ' +
+        '<button class="small" data-reset="' + i + '">ทำใหม่ทั้งหมด</button>' +
+        (ev.removable ? ' <button class="small" data-remove="' + esc(ev.id) + '">เอาออก</button>' : '') +
+        '</td></tr>';
+    }).join('');
+  }
+
+  $('addBtn').addEventListener('click', addEvent);
+  $('evLink').addEventListener('keydown', function (e) { if (e.key === 'Enter') addEvent(); });
+
+  async function addEvent() {
+    const name = $('evName').value.trim();
+    const link = $('evLink').value.trim();
+    const msg = $('addMsg');
+    msg.className = 'msg';
+    if (!link) { msg.className = 'msg err'; msg.textContent = 'แปะลิงก์โฟลเดอร์ Google Drive ก่อน'; return; }
+    msg.textContent = 'กำลังตรวจโฟลเดอร์…';
+    $('addBtn').disabled = true;
+    try {
+      const r = await call('addFolder', { link: link, name: name });
+      $('evName').value = '';
+      $('evLink').value = '';
+      msg.textContent = '✅ เพิ่ม "' + r.name + '" แล้ว' + (r.type === 'root' ? ' (เป็นโฟลเดอร์หลัก: โฟลเดอร์ย่อยแต่ละอันจะเป็นกิจกรรม)' : '') +
+        ' — กด "สร้างดัชนีรูปใหม่ทุกกิจกรรม" ได้เลย';
+      log('เพิ่มกิจกรรม ' + r.name);
+      await refresh();
+    } catch (e) {
+      msg.className = 'msg err';
+      msg.textContent = errMsg(e);
+    } finally {
+      $('addBtn').disabled = false;
+    }
+  }
+
+  document.addEventListener('click', async function (e) {
+    const b = e.target.closest('button[data-run],button[data-reset],button[data-share],button[data-remove]');
+    if (!b || busy) return;
+    try {
+      if (b.dataset.share != null) {
+        const ev = events[+b.dataset.share];
+        await call('share', { id: ev.id });
+        log('เปิดแชร์ ' + ev.name + ' แล้ว');
+        await refresh();
+      } else if (b.dataset.run != null) {
+        await runJobs([events[+b.dataset.run]]);
+      } else if (b.dataset.reset != null) {
+        const ev = events[+b.dataset.reset];
+        if (!confirm('ล้างดัชนีของ "' + ev.name + '" แล้วทำใหม่ทั้งหมด?')) return;
+        await call('reset', { id: ev.id });
+        log('ล้างดัชนี ' + ev.name + ' แล้ว');
+        await refresh();
+        await runJobs(events.filter(function (x) { return x.id === ev.id; }));
+      } else if (b.dataset.remove != null) {
+        if (!confirm('เอากิจกรรมนี้ออกจากระบบ? (รูปใน Google Drive ไม่ถูกลบ)')) return;
+        await call('removeFolder', { id: b.dataset.remove });
+        log('เอาออกแล้ว');
+        await refresh();
+      }
+    } catch (err) {
+      log('❌ ' + errMsg(err));
+    }
+  });
+
+  $('runAll').addEventListener('click', function () {
+    if (!busy) runJobs(events.filter(function (ev) { return ev.pending > 0; }));
+  });
+  $('refresh').addEventListener('click', function () { if (!busy) refresh().catch(function (e) { log('❌ ' + errMsg(e)); }); });
+  $('stop').addEventListener('click', function () { stopFlag = true; log('กำลังหยุดหลังรูปปัจจุบัน…'); });
+
+  function setBusy(v) {
+    busy = v;
+    ['runAll', 'refresh', 'addBtn'].forEach(function (id) { $(id).disabled = v; });
+    $('stop').hidden = !v;
+    $('progress').hidden = !v;
+  }
+
+  window.addEventListener('beforeunload', function (e) {
+    if (busy) { e.preventDefault(); e.returnValue = ''; }
+  });
+
+  async function runJobs(list) {
+    if (!list.length) { log('ไม่มีรูปใหม่ให้ทำ'); return; }
+    setBusy(true);
+    stopFlag = false;
+    try {
+      await FaceCore.load();
+      for (let i = 0; i < list.length && !stopFlag; i++) await processEvent(list[i]);
+      log(stopFlag ? 'หยุดแล้ว (รูปที่ทำแล้วถูกบันทึกไว้ กดทำต่อได้ภายหลัง)' : '✅ เสร็จทั้งหมด ผู้ปกครองค้นหาได้แล้ว');
+    } catch (e) {
+      log('❌ ' + errMsg(e));
+    } finally {
+      setBusy(false);
+      try { await refresh(); } catch (e) {}
+    }
+  }
+
+  function fetchImg(id) {
+    const p = call('image', { fileId: id }).then(FaceCore.loadImage);
+    p.catch(function () {});
+    return p;
+  }
+
+  async function processEvent(ev) {
+    const pending = await call('pending', { id: ev.id });
+    log(ev.name + ': รอทำ ' + pending.length + ' รูป');
+    if (!pending.length) return;
+    let batch = {}, inBatch = 0, faces = 0, done = 0;
+    const t0 = Date.now();
+    let next = fetchImg(pending[0].id);
+    for (let i = 0; i < pending.length && !stopFlag; i++) {
+      const p = pending[i];
+      const cur = next;
+      next = i + 1 < pending.length ? fetchImg(pending[i + 1].id) : null;
+      try {
+        const img = await cur;
+        const fs = await FaceCore.detect(img, { minConfidence: 0.45, minFacePx: 36 });
+        batch[p.id] = { n: p.name, f: fs.map(function (f) { return FaceCore.compact(f.d); }) };
+        inBatch++;
+        faces += fs.length;
+      } catch (e) {
+        log('ข้าม ' + p.name + ': ' + errMsg(e));
+      }
+      done++;
+      const per = (Date.now() - t0) / done;
+      const left = Math.max(0, Math.round(per * (pending.length - done) / 60000));
+      $('barFill').style.width = (done / pending.length * 100).toFixed(1) + '%';
+      $('progText').textContent = ev.name + ' — ' + done + '/' + pending.length + ' รูป · เจอ ' + faces + ' ใบหน้า · เหลืออีกประมาณ ' + left + ' นาที';
+      if (inBatch >= 15) {
+        await call('save', { id: ev.id, entries: batch });
+        batch = {}; inBatch = 0;
+      }
+    }
+    if (inBatch) await call('save', { id: ev.id, entries: batch });
+    log(ev.name + ': ทำแล้ว ' + done + ' รูป เจอ ' + faces + ' ใบหน้า');
+  }
+</script>
+</body>
+</html>

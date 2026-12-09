@@ -1,4 +1,4 @@
-/* ใช้ร่วมกับ apps-script/FaceCore.html — แก้ที่หนึ่งให้แก้อีกที่ด้วย */
+/* โค้ดหาใบหน้า ใช้ร่วมกันทั้งหน้าค้นหาและหน้าแอดมิน */
 /* โค้ดหาใบหน้าที่ใช้ร่วมกันทั้งหน้าผู้ปกครองและหน้าแอดมิน */
 const FaceCore = (function () {
   const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7/model/';
