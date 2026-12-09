@@ -126,7 +126,7 @@
   </div>
 </main>
 
-<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7/dist/face-api.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.wasm.min.js"></script>
 <script src="config.js"></script>
 <script src="face-core.js"></script>
 <script>
@@ -224,9 +224,24 @@
     }
   }
 
+  /* ดัชนีที่ทำด้วยโมเดลรุ่นเก่า (face-api) ต้องทำใหม่ */
+  const oldCheck = {};
+  async function isOldIndex(ev) {
+    if (!ev.done) return false;
+    if (oldCheck[ev.id] != null) return oldCheck[ev.id];
+    try {
+      const r = await fetch(API_URL + '?action=index&id=' + encodeURIComponent(ev.id));
+      const d = await r.json();
+      const files = (d && d.files) || {};
+      oldCheck[ev.id] = Object.keys(files).some(function (k) { return files[k].m !== FaceCore.MODEL; });
+    } catch (e) { return false; }
+    return oldCheck[ev.id];
+  }
+
   async function refresh() {
     const res = await call('list');
     events = res.events;
+    for (const ev of events) ev.old = await isOldIndex(ev);
     renderRows();
     const roots = (res.sources || []).filter(function (s) { return s.type === 'root'; });
     $('roots').innerHTML = roots.length
@@ -244,9 +259,10 @@
     $('rows').innerHTML = events.map(function (ev, i) {
       return '<tr><td><a target="_blank" rel="noopener" href="https://drive.google.com/drive/folders/' + esc(ev.id) + '">' + esc(ev.name) + '</a>' +
         (ev.shared ? '' : '<br><span class="warn">⚠️ ยังไม่ได้แชร์ ผู้ปกครองจะดูรูปไม่ได้</span> <button class="small" data-share="' + i + '">เปิดแชร์</button>') +
+        (ev.old ? '<br><span class="warn">🔄 ดัชนีรุ่นเก่า ต้องทำใหม่ด้วยระบบจดจำใบหน้ารุ่นใหม่ (กดสร้างดัชนี ระบบจะทำใหม่ให้เอง)</span>' : '') +
         '</td><td class="n">' + ev.total + '</td><td class="n ok">' + ev.done + '</td>' +
         '<td class="n ' + (ev.pending ? 'pend' : '') + '">' + ev.pending + '</td><td class="n">' + ev.faces + '</td>' +
-        '<td class="act"><button class="small" data-run="' + i + '"' + (ev.pending ? '' : ' disabled') + '>ทำรูปใหม่</button> ' +
+        '<td class="act"><button class="small" data-run="' + i + '"' + (ev.pending || ev.old ? '' : ' disabled') + '>ทำรูปใหม่</button> ' +
         '<button class="small" data-reset="' + i + '">ทำใหม่ทั้งหมด</button>' +
         (ev.removable ? ' <button class="small" data-remove="' + esc(ev.id) + '">เอาออก</button>' : '') +
         '</td></tr>';
@@ -295,6 +311,7 @@
         const ev = events[+b.dataset.reset];
         if (!confirm('ล้างดัชนีของ "' + ev.name + '" แล้วทำใหม่ทั้งหมด?')) return;
         await call('reset', { id: ev.id });
+        oldCheck[ev.id] = false;
         log('ล้างดัชนี ' + ev.name + ' แล้ว');
         await refresh();
         await runJobs(events.filter(function (x) { return x.id === ev.id; }));
@@ -310,7 +327,7 @@
   });
 
   $('runAll').addEventListener('click', function () {
-    if (!busy) runJobs(events.filter(function (ev) { return ev.pending > 0; }));
+    if (!busy) runJobs(events.filter(function (ev) { return ev.pending > 0 || ev.old; }));
   });
   $('refresh').addEventListener('click', function () { if (!busy) refresh().catch(function (e) { log('❌ ' + errMsg(e)); }); });
   $('stop').addEventListener('click', function () { stopFlag = true; log('กำลังหยุดหลังรูปปัจจุบัน…'); });
@@ -467,7 +484,7 @@
     if (!busy && KEY) {
       try {
         await refresh();
-        const list = events.filter(function (ev) { return ev.pending > 0; });
+        const list = events.filter(function (ev) { return ev.pending > 0 || ev.old; });
         if (list.length) await runJobs(list);
         $('autoStatus').textContent = '🟢 ทำงานอยู่ · ตรวจล่าสุด ' + new Date().toLocaleTimeString('th-TH') + ' · ปิดแท็บนี้เมื่อจะหยุด';
       } catch (e) {
@@ -478,6 +495,12 @@
   }
 
   async function processEvent(ev) {
+    if (ev.old) {
+      log(ev.name + ': ล้างดัชนีรุ่นเก่า แล้วทำใหม่ด้วยระบบรุ่นใหม่');
+      await call('reset', { id: ev.id });
+      oldCheck[ev.id] = false;
+      ev.old = false;
+    }
     const pending = await call('pending', { id: ev.id });
     log(ev.name + ': รอทำ ' + pending.length + ' รูป');
     if (!pending.length) return;
@@ -505,8 +528,8 @@
       if (i + AHEAD < pending.length) queue.push(fetchImg(pending[i + AHEAD], local));
       try {
         const img = await cur;
-        const fs = await FaceCore.detect(img, { minConfidence: 0.5, minFacePx: 40 });
-        batch[p.id] = { n: p.name, f: fs.map(function (f) { return FaceCore.compact(f.d); }), s: fs.map(function (f) { return Math.round(f.px); }) };
+        const fs = await FaceCore.detect(img, { detSize: 1280, minConfidence: 0.5, minFacePx: 24 });
+        batch[p.id] = { m: FaceCore.MODEL, n: p.name, f: fs.map(function (f) { return FaceCore.compact(f.d); }), s: fs.map(function (f) { return Math.round(f.px); }) };
         inBatch++;
         faces += fs.length;
       } catch (e) {

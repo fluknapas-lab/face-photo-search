@@ -103,7 +103,7 @@
   <div class="lb-tip">บนมือถือ: แตะรูปค้างไว้แล้วเลือก "บันทึกรูปภาพ" ได้เช่นกัน</div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7/dist/face-api.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.wasm.min.js"></script>
 <script src="config.js"></script>
 <script src="face-core.js"></script>
 <script>
@@ -162,7 +162,7 @@
     try {
       status('<span class="spin"></span>กำลังหาใบหน้าในรูป… (ครั้งแรกอาจใช้เวลาสักครู่)');
       const canvas = await FaceCore.fileToCanvas(file, 1280);
-      const faces = await FaceCore.detect(canvas, { minConfidence: 0.5, minFacePx: 30 });
+      const faces = await FaceCore.detect(canvas, { detSize: 640, minConfidence: 0.5, minFacePx: 24 });
       faces.sort(function (a, b) { return b.px - a.px; });
       S.canvas = canvas;
       S.faces = faces;
@@ -207,7 +207,7 @@
         const id = ids[k];
         if (!S.indexes[id]) {
           status('<span class="spin"></span>กำลังโหลดข้อมูลรูปของกิจกรรม… (' + (k + 1) + '/' + ids.length + ')');
-          S.indexes[id] = await api('index', { id: id });
+          S.indexes[id] = prepare(await api('index', { id: id }));
         }
       }
       status('<span class="spin"></span>กำลังค้นหา…');
@@ -219,45 +219,53 @@
     }
   }
 
-  /**
-   * เทียบใบหน้ากับทุกรูป
-   * หน้าเด็กในโมเดลนี้มักมีระยะห่างใกล้กันมาก จึงไม่ใช้เกณฑ์ตายตัว
-   * แต่ดูว่าใบหน้าไหน "ใกล้กว่าหน้าคนอื่นๆ ในงานนั้นอย่างชัดเจน" (ต่ำกว่าค่าเฉลี่ยหลายเท่าของส่วนเบี่ยงเบน)
-   * และหักคะแนนใบหน้าที่เล็กเกินไป (ไกลกล้อง ข้อมูลไม่ชัด)
-   */
+  /** แปลงดัชนีจากเซิร์ฟเวอร์เป็นเวกเตอร์พร้อมใช้ (ข้ามรายการจากโมเดลรุ่นเก่า) */
+  function prepare(raw) {
+    const files = (raw && raw.files) || {};
+    const list = [];
+    let old = 0;
+    Object.keys(files).forEach(function (id) {
+      const e = files[id];
+      if (e.m !== FaceCore.MODEL) { old++; return; }
+      if (!e.f || !e.f.length) return;
+      list.push({ id: id, n: e.n, faces: e.f.map(FaceCore.expand), s: e.s || [] });
+    });
+    return { list: list, old: old };
+  }
+
+  /** เทียบใบหน้ากับทุกรูป: ความคล้าย 1 = คนเดียวกันแน่นอน, ~0.2 หรือต่ำกว่า = คนละคน */
   function match(q, ids) {
     const nameOf = {};
     S.events.forEach(function (e) { nameOf[e.id] = e.name; });
     const rows = [];
-    let n = 0, sum = 0, sum2 = 0;
+    let n = 0, sum = 0, sum2 = 0, old = 0;
     ids.forEach(function (eid) {
-      const files = S.indexes[eid].files || {};
-      Object.keys(files).forEach(function (fid) {
-        const e = files[fid];
-        if (!e.f || !e.f.length) return;
-        let best = 9;
-        e.f.forEach(function (face, k) {
-          let d = FaceCore.distance(q, face);
-          n++; sum += d; sum2 += d * d;
-          const px = e.s && e.s[k];
-          if (px && px < 70) d += (70 - px) / 70 * 0.12;
-          if (d < best) best = d;
+      const idx = S.indexes[eid];
+      old += idx.old;
+      idx.list.forEach(function (e) {
+        let best = -1;
+        e.faces.forEach(function (face, k) {
+          let v = FaceCore.similarity(q, face);
+          n++; sum += v; sum2 += v * v;
+          const px = e.s[k];
+          if (px && px < 36) v -= (36 - px) / 36 * 0.12;   // หน้าเล็กมาก ข้อมูลไม่ชัด
+          if (v > best) best = v;
         });
-        rows.push({ id: fid, name: e.n, event: nameOf[eid], d: best });
+        rows.push({ id: e.id, name: e.n, event: nameOf[eid], d: best });
       });
     });
-    rows.sort(function (a, b) { return a.d - b.d; });
-    const mean = n ? sum / n : 0.6;
+    rows.sort(function (a, b) { return b.d - a.d; });
+    const mean = n ? sum / n : 0;
     const std = n > 1 ? Math.sqrt(Math.max(0, sum2 / n - mean * mean)) : 0.1;
-    return { rows: rows, mean: mean, std: std, n: n };
+    return { rows: rows, mean: mean, std: std, n: n, old: old };
   }
 
-  /** แถบเลื่อน 0 (แม่นยำ) → 100 (เจอมากขึ้น) แปลงเป็นเกณฑ์ */
+  /** แถบเลื่อน 0 (แม่นยำ) → 100 (เจอมากขึ้น) แปลงเป็นเกณฑ์ความคล้าย */
   function cutoff(res) {
     const v = parseFloat($('thr').value) / 100;
-    if (res.n < 40) return 0.36 + v * 0.14;          // ใบหน้าน้อย ใช้เกณฑ์ตายตัว
-    const k = 3.6 - v * 2.0;                          // 3.6σ … 1.6σ ใต้ค่าเฉลี่ย
-    return Math.min(0.5, res.mean - k * res.std);
+    let cut = 0.50 - v * 0.22;                                  // 0.50 … 0.28
+    if (res.n >= 40) cut = Math.max(cut, res.mean + (3.5 - 1.5 * v) * res.std);
+    return cut;
   }
 
   function tile(r, showEvent) {
@@ -273,10 +281,10 @@
     const thr = cutoff(res);
     const showEvent = $('eventSel').value === ALL;
     const rows = res.rows;
-    const hit = rows.filter(function (r) { return r.d < thr; });
-    const maybe = rows.filter(function (r) { return r.d >= thr && r.d < thr + Math.max(0.03, res.std || 0.04); }).slice(0, 30);
+    const hit = rows.filter(function (r) { return r.d >= thr; });
+    const maybe = rows.filter(function (r) { return r.d < thr && r.d >= thr - 0.07; }).slice(0, 30);
     $('results').hidden = false;
-    $('resTitle').textContent = hit.length ? 'เจอ ' + hit.length + ' รูป' : 'ยังไม่เจอรูปที่ตรง';
+    $('resTitle').textContent = hit.length ? 'เจอ ' + hit.length + ' รูป' : (res.old && !res.n ? 'กิจกรรมนี้กำลังปรับปรุงระบบค้นหา ลองใหม่อีกสักครู่' : 'ยังไม่เจอรูปที่ตรง');
     $('grid').innerHTML = hit.length
       ? hit.map(function (r) { return tile(r, showEvent); }).join('')
       : '<div class="empty">ลองเลื่อนแถบไปทาง "เจอมากขึ้น" ดูรูป "อาจจะใช่" ด้านล่าง หรือใช้รูปหน้าลูกที่ชัดกว่านี้</div>';
