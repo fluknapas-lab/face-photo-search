@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ค้นหารูปลูกด้วยใบหน้า</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+  :root { --bg:#f6f3ee; --card:#fff; --ink:#2b2a28; --muted:#7a756d; --accent:#2f6f5e; --accent2:#e9f2ef; --line:#e6e0d6; --warn:#b4542d; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:'Sarabun',system-ui,sans-serif; background:var(--bg); color:var(--ink); font-size:16px; line-height:1.5; }
+  header { padding:28px 20px 8px; max-width:960px; margin:0 auto; }
+  h1 { margin:0 0 4px; font-size:26px; }
+  header p { margin:0; color:var(--muted); }
+  main { max-width:960px; margin:0 auto; padding:12px 20px 40px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:14px; }
+  .step { font-weight:700; margin-bottom:8px; display:block; }
+  select { width:100%; font:inherit; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:#fff; }
+  .upload { display:flex; align-items:center; justify-content:center; gap:8px; padding:16px; border:2px dashed #b9cfc8; border-radius:12px; background:var(--accent2); color:var(--accent); font-weight:700; cursor:pointer; font-size:18px; }
+  .hint { color:var(--muted); font-size:14px; margin:8px 0 0; }
+  #faces { display:flex; flex-wrap:wrap; gap:10px; margin-top:12px; }
+  #faces canvas { width:84px; height:84px; border-radius:50%; border:3px solid transparent; cursor:pointer; background:#eee; }
+  #faces canvas.sel { border-color:var(--accent); }
+  #facesNote { font-size:14px; color:var(--muted); margin-top:10px; }
+  #status { min-height:24px; margin:6px 2px 12px; color:var(--muted); }
+  #status.err { color:var(--warn); }
+  .spin { display:inline-block; width:14px; height:14px; border:2px solid #c9d8d3; border-top-color:var(--accent); border-radius:50%; animation:s 0.8s linear infinite; vertical-align:-2px; margin-right:6px; }
+  @keyframes s { to { transform:rotate(360deg); } }
+  .res-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px; }
+  .res-head h2 { margin:0; font-size:20px; }
+  .tune { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--muted); }
+  .tune input { width:140px; accent-color:var(--accent); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; }
+  .tile { margin:0; background:#fff; border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+  .tile img { width:100%; aspect-ratio:3/4; object-fit:cover; display:block; background:#eee; cursor:zoom-in; }
+  .tile figcaption { display:flex; justify-content:space-between; align-items:center; padding:6px 8px; font-size:12px; color:var(--muted); gap:6px; }
+  .tile figcaption span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .dl { color:#fff; background:var(--accent); text-decoration:none; padding:4px 10px; border-radius:8px; font-weight:600; white-space:nowrap; }
+  details { margin-top:18px; }
+  summary { cursor:pointer; color:var(--muted); margin-bottom:10px; }
+  .empty { color:var(--muted); padding:20px 0; }
+  .privacy { color:var(--muted); font-size:13px; text-align:center; margin-top:24px; }
+  #lightbox { position:fixed; inset:0; background:rgba(20,20,20,.92); display:flex; flex-direction:column; align-items:center; justify-content:center; padding:16px; z-index:9; }
+  #lightbox[hidden] { display:none; }
+  #lbImg { max-width:100%; max-height:78vh; border-radius:8px; }
+  .lb-bar { display:flex; gap:10px; margin-top:14px; flex-wrap:wrap; justify-content:center; }
+  .lb-bar a, .lb-bar button { font:inherit; padding:10px 16px; border-radius:10px; border:0; text-decoration:none; cursor:pointer; }
+  .lb-bar .dl { padding:10px 16px; }
+  .lb-bar .ghost { background:#fff; color:var(--ink); }
+  .lb-tip { color:#ccc; font-size:13px; margin-top:8px; text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="siteTitle">ค้นหารูปลูกด้วยใบหน้า</h1>
+  <p>อัปโหลดรูปหน้าลูก 1 รูป ระบบจะหารูปของลูกในงานที่เลือกให้</p>
+</header>
+<main>
+  <section class="card">
+    <span class="step">1. เลือกงาน</span>
+    <select id="eventSel"><option>กำลังโหลด…</option></select>
+  </section>
+
+  <section class="card">
+    <span class="step">2. รูปหน้าลูก</span>
+    <label class="upload" for="file">📷 ถ่ายรูป หรือ เลือกรูปลูก</label>
+    <input type="file" id="file" accept="image/*" hidden>
+    <p class="hint">ใช้รูปที่เห็นหน้าชัด หันหน้าตรง ไม่ใส่แมสก์ แสงพอดี จะได้ผลดีที่สุด</p>
+    <div id="faces"></div>
+    <div id="facesNote" hidden>เจอหลายใบหน้าในรูป แตะเลือกหน้าลูก</div>
+  </section>
+
+  <div id="status"></div>
+
+  <section id="results" hidden>
+    <div class="res-head">
+      <h2 id="resTitle"></h2>
+      <div class="tune">
+        <span>แม่นยำ</span>
+        <input type="range" id="thr" min="0.40" max="0.60" step="0.01" value="0.50">
+        <span>เจอมากขึ้น</span>
+      </div>
+    </div>
+    <div class="grid" id="grid"></div>
+    <details id="maybeWrap" hidden>
+      <summary id="maybeTitle"></summary>
+      <div class="grid" id="maybeGrid"></div>
+    </details>
+  </section>
+
+  <p class="privacy">🔒 รูปที่ใช้ค้นหาถูกประมวลผลบนเครื่องของคุณเท่านั้น ไม่มีการส่งหรือบันทึกไว้ที่ใด</p>
+</main>
+
+<div id="lightbox" hidden>
+  <img id="lbImg" alt="">
+  <div class="lb-bar">
+    <a id="lbDl" class="dl" target="_blank" rel="noopener" href="#">ดาวน์โหลดรูปนี้</a>
+    <a id="lbDrive" class="ghost" target="_blank" rel="noopener" href="#">เปิดใน Google Drive</a>
+    <button id="lbClose" class="ghost" type="button">ปิด</button>
+  </div>
+  <div class="lb-tip">บนมือถือ: แตะรูปค้างไว้แล้วเลือก "บันทึกรูปภาพ" ได้เช่นกัน</div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7/dist/face-api.js"></script>
+<script src="config.js"></script>
+<script src="face-core.js"></script>
+<script>
+  const $ = function (id) { return document.getElementById(id); };
+  const ALL = '__all';
+  const S = { events: [], indexes: {}, faces: [], canvas: null, query: null, lastResults: null };
+
+  const API_URL = (window.FACE_CONFIG && window.FACE_CONFIG.API_URL) || '';
+  async function api(action, params) {
+    if (!API_URL || API_URL.indexOf('ใส่') >= 0) throw new Error('ยังไม่ได้ตั้ง API_URL ใน config.js');
+    const q = new URLSearchParams(Object.assign({ action: action }, params || {}));
+    const r = await fetch(API_URL + '?' + q.toString());
+    if (!r.ok) throw new Error('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ (' + r.status + ')');
+    const data = await r.json();
+    if (data && data.error) throw new Error(data.error);
+    return data;
+  }
+
+  const thumb = function (id, w) { return 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(id) + '&sz=w' + w; };
+  const dlUrl = function (id) { return 'https://drive.google.com/uc?export=download&id=' + encodeURIComponent(id); };
+  const viewUrl = function (id) { return 'https://drive.google.com/file/d/' + encodeURIComponent(id) + '/view'; };
+
+  function status(html, isErr) {
+    const el = $('status');
+    el.innerHTML = html || '';
+    el.className = isErr ? 'err' : '';
+  }
+
+  // เริ่มโหลดโมเดลไว้ล่วงหน้า และโหลดรายชื่องาน
+  FaceCore.load().catch(function () {});
+  api('events').then(function (res) {
+    S.events = res.events;
+    if (res.title) { $('siteTitle').textContent = res.title; document.title = res.title; }
+    const sel = $('eventSel');
+    if (!S.events.length) {
+      sel.innerHTML = '<option>ยังไม่มีงานที่เปิดให้ค้นหา</option>';
+      sel.disabled = true;
+      return;
+    }
+    let html = S.events.map(function (ev) { return '<option value="' + esc(ev.id) + '">' + esc(ev.name) + '</option>'; }).join('');
+    if (S.events.length > 1) html += '<option value="' + ALL + '">ค้นหาทุกงาน</option>';
+    sel.innerHTML = html;
+  }).catch(function (e) { status('โหลดรายชื่องานไม่ได้: ' + esc(errMsg(e)), true); });
+
+  $('eventSel').addEventListener('change', function () { if (S.query) search(); });
+  $('thr').addEventListener('input', function () { if (S.lastResults) render(); });
+
+  $('file').addEventListener('change', async function (ev) {
+    const file = ev.target.files[0];
+    ev.target.value = '';
+    if (!file) return;
+    $('results').hidden = true;
+    $('faces').innerHTML = '';
+    $('facesNote').hidden = true;
+    S.query = null;
+    try {
+      status('<span class="spin"></span>กำลังหาใบหน้าในรูป… (ครั้งแรกอาจใช้เวลาสักครู่)');
+      const canvas = await FaceCore.fileToCanvas(file, 1280);
+      const faces = await FaceCore.detect(canvas, { minConfidence: 0.5, minFacePx: 30 });
+      faces.sort(function (a, b) { return b.px - a.px; });
+      S.canvas = canvas;
+      S.faces = faces;
+      if (!faces.length) {
+        status('ไม่พบใบหน้าในรูปนี้ ลองใช้รูปที่เห็นหน้าชัดกว่านี้', true);
+        return;
+      }
+      drawFaces();
+      if (faces.length === 1) pickFace(0);
+      else { $('facesNote').hidden = false; status(''); }
+    } catch (e) {
+      status('เกิดข้อผิดพลาด: ' + esc(errMsg(e)), true);
+    }
+  });
+
+  function drawFaces() {
+    const wrap = $('faces');
+    wrap.innerHTML = '';
+    S.faces.forEach(function (f, i) {
+      const c = document.createElement('canvas');
+      c.width = c.height = 168;
+      const W = S.canvas.width, H = S.canvas.height;
+      const size = Math.max(f.box.w * W, f.box.h * H) * 1.5;
+      const cx = (f.box.x + f.box.w / 2) * W, cy = (f.box.y + f.box.h / 2) * H;
+      c.getContext('2d').drawImage(S.canvas, cx - size / 2, cy - size / 2, size, size, 0, 0, 168, 168);
+      c.addEventListener('click', function () { pickFace(i); });
+      wrap.appendChild(c);
+    });
+  }
+
+  function pickFace(i) {
+    Array.prototype.forEach.call($('faces').children, function (c, j) { c.classList.toggle('sel', i === j); });
+    S.query = S.faces[i].d;
+    search();
+  }
+
+  async function search() {
+    const sel = $('eventSel').value;
+    const ids = sel === ALL ? S.events.map(function (e) { return e.id; }) : [sel];
+    try {
+      for (let k = 0; k < ids.length; k++) {
+        const id = ids[k];
+        if (!S.indexes[id]) {
+          status('<span class="spin"></span>กำลังโหลดข้อมูลรูปของงาน… (' + (k + 1) + '/' + ids.length + ')');
+          S.indexes[id] = await api('index', { id: id });
+        }
+      }
+      status('<span class="spin"></span>กำลังค้นหา…');
+      S.lastResults = match(S.query, ids);
+      render();
+      status('');
+    } catch (e) {
+      status('ค้นหาไม่สำเร็จ: ' + esc(errMsg(e)), true);
+    }
+  }
+
+  /** เทียบใบหน้ากับทุกรูป แล้วขยายผลด้วยรูปที่มั่นใจมาก (ช่วยให้เจอรูปมุมอื่นๆ) */
+  function match(q, ids) {
+    const nameOf = {};
+    S.events.forEach(function (e) { nameOf[e.id] = e.name; });
+    const rows = [];
+    ids.forEach(function (eid) {
+      const files = S.indexes[eid].files || {};
+      Object.keys(files).forEach(function (fid) {
+        const e = files[fid];
+        if (!e.f || !e.f.length) return;
+        let best = 9, bestFace = null;
+        e.f.forEach(function (face) {
+          const d = FaceCore.distance(q, face);
+          if (d < best) { best = d; bestFace = face; }
+        });
+        rows.push({ id: fid, name: e.n, event: nameOf[eid], d: best, face: bestFace, faces: e.f });
+      });
+    });
+    const anchors = rows.filter(function (r) { return r.d < 0.42; })
+      .sort(function (a, b) { return a.d - b.d; }).slice(0, 8)
+      .map(function (r) { return r.face; });
+    if (anchors.length) {
+      rows.forEach(function (r) {
+        r.faces.forEach(function (face) {
+          anchors.forEach(function (a) {
+            const d = FaceCore.distance(a, face) + 0.04;
+            if (d < r.d) r.d = d;
+          });
+        });
+      });
+    }
+    rows.sort(function (a, b) { return a.d - b.d; });
+    return rows;
+  }
+
+  function tile(r, showEvent) {
+    const label = showEvent && r.event ? r.event + ' · ' + r.name : r.name;
+    return '<figure class="tile">' +
+      '<img loading="lazy" src="' + thumb(r.id, 480) + '" data-id="' + esc(r.id) + '" alt="">' +
+      '<figcaption><span title="' + esc(label) + '">' + esc(label) + '</span>' +
+      '<a class="dl" target="_blank" rel="noopener" href="' + dlUrl(r.id) + '">ดาวน์โหลด</a></figcaption></figure>';
+  }
+
+  function render() {
+    const thr = parseFloat($('thr').value);
+    const showEvent = $('eventSel').value === ALL;
+    const rows = S.lastResults || [];
+    const hit = rows.filter(function (r) { return r.d < thr; });
+    const maybe = rows.filter(function (r) { return r.d >= thr && r.d < thr + 0.07; }).slice(0, 40);
+    $('results').hidden = false;
+    $('resTitle').textContent = hit.length ? 'เจอ ' + hit.length + ' รูป' : 'ยังไม่เจอรูปที่ตรง';
+    $('grid').innerHTML = hit.length
+      ? hit.map(function (r) { return tile(r, showEvent); }).join('')
+      : '<div class="empty">ลองเลื่อนแถบไปทาง "เจอมากขึ้น" ดูรูป "อาจจะใช่" ด้านล่าง หรือใช้รูปหน้าลูกที่ชัดกว่านี้</div>';
+    $('maybeWrap').hidden = !maybe.length;
+    $('maybeTitle').textContent = 'อาจจะใช่ (' + maybe.length + ' รูป) แตะเพื่อดู';
+    $('maybeGrid').innerHTML = maybe.map(function (r) { return tile(r, showEvent); }).join('');
+  }
+
+  // ดูรูปใหญ่
+  document.addEventListener('click', function (ev) {
+    const img = ev.target.closest('.tile img');
+    if (!img) return;
+    const id = img.getAttribute('data-id');
+    $('lbImg').src = thumb(id, 1600);
+    $('lbDl').href = dlUrl(id);
+    $('lbDrive').href = viewUrl(id);
+    $('lightbox').hidden = false;
+  });
+  $('lbClose').addEventListener('click', function () { $('lightbox').hidden = true; $('lbImg').src = ''; });
+  $('lightbox').addEventListener('click', function (ev) { if (ev.target.id === 'lightbox') $('lbClose').click(); });
+</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+# ห้ามนำไฟล์ดัชนีใบหน้าหรือรูปนักเรียนขึ้น repo
+face_index_*.json
+*.jpg
+*.jpeg
+*.png
+*.heic
+.clasp.json
+.DS_Store
