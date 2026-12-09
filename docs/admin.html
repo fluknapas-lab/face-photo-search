@@ -485,11 +485,24 @@
     const t0 = Date.now();
     const local = matchLocal(pending);
     if (local) log(ev.name + ': อ่านรูปจากโฟลเดอร์ในเครื่อง');
-    let next = fetchImg(pending[0], local);
+    const AHEAD = local ? 3 : 6;           // ดึงรูปล่วงหน้าพร้อมกันหลายรูป
+    const queue = [];
+    for (let j = 0; j < Math.min(AHEAD, pending.length); j++) queue.push(fetchImg(pending[j], local));
+    let saving = Promise.resolve();
+    function flush() {
+      const b = batch, n = inBatch;
+      batch = {}; inBatch = 0;
+      saving = saving.then(function () { return call('save', { id: ev.id, entries: b }); })
+        .catch(function (e) {
+          log('บันทึกไม่สำเร็จ จะลองใหม่: ' + errMsg(e));
+          Object.keys(b).forEach(function (k) { batch[k] = b[k]; });
+          inBatch += n;
+        });
+    }
     for (let i = 0; i < pending.length && !stopFlag; i++) {
       const p = pending[i];
-      const cur = next;
-      next = i + 1 < pending.length ? fetchImg(pending[i + 1], local) : null;
+      const cur = queue.shift();
+      if (i + AHEAD < pending.length) queue.push(fetchImg(pending[i + AHEAD], local));
       try {
         const img = await cur;
         const fs = await FaceCore.detect(img, { minConfidence: 0.45, minFacePx: 36 });
@@ -503,12 +516,12 @@
       const per = (Date.now() - t0) / done;
       const left = Math.max(0, Math.round(per * (pending.length - done) / 60000));
       $('barFill').style.width = (done / pending.length * 100).toFixed(1) + '%';
-      $('progText').textContent = ev.name + ' — ' + done + '/' + pending.length + ' รูป · เจอ ' + faces + ' ใบหน้า · เหลืออีกประมาณ ' + left + ' นาที';
-      if (inBatch >= 15) {
-        await call('save', { id: ev.id, entries: batch });
-        batch = {}; inBatch = 0;
-      }
+      $('progText').textContent = ev.name + ' — ' + done + '/' + pending.length + ' รูป · เจอ ' + faces + ' ใบหน้า · ' +
+        (per / 1000).toFixed(1) + ' วิ/รูป · เหลืออีกประมาณ ' + left + ' นาที' + (local ? ' · อ่านจากเครื่อง' : ' · ดึงจาก Drive');
+      if (inBatch >= 25) flush();
     }
+    await saving;
+    if (inBatch) { flush(); await saving; }
     if (inBatch) await call('save', { id: ev.id, entries: batch });
     log(ev.name + ': ทำแล้ว ' + done + ' รูป เจอ ' + faces + ' ใบหน้า');
   }
