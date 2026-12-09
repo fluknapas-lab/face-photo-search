@@ -41,6 +41,10 @@
   #progText { margin-top:6px; font-size:14px; color:var(--muted); }
   #log { background:#1f1f1f; color:#ddd; font-size:12px; padding:10px; border-radius:8px; max-height:200px; overflow:auto; white-space:pre-wrap; margin:0; }
   .scroll { overflow-x:auto; }
+  .auto { display:flex; flex-wrap:wrap; gap:10px; align-items:center; background:var(--accent2); border-radius:10px; padding:10px 12px; margin-bottom:8px; }
+  .auto label { font-weight:600; cursor:pointer; display:flex; gap:8px; align-items:center; }
+  .auto input[type=checkbox] { width:18px; height:18px; accent-color:var(--accent); }
+  .auto .sub { margin:0; font-size:14px; }
 </style>
 </head>
 <body>
@@ -93,6 +97,14 @@
           <button id="refresh">รีเฟรช</button>
           <button id="stop" hidden>หยุด</button>
         </div>
+      </div>
+      <div class="auto">
+        <label><input type="checkbox" id="autoMode"> สร้างดัชนีอัตโนมัติเมื่อมีรูปใหม่</label>
+        <span class="sub" id="autoStatus">เปิดหน้านี้ทิ้งไว้บนโน้ตบุ๊ก ระบบตรวจรูปใหม่ทุก 1 นาที</span>
+      </div>
+      <div class="auto">
+        <button class="small" id="pickLocal">เลือกโฟลเดอร์รูปในเครื่อง (เร็วขึ้น)</button>
+        <span class="sub" id="localStatus">อ่านรูปจากโฟลเดอร์ Google Drive ในเครื่องโดยตรง ไม่ต้องดาวน์โหลดจาก Drive</span>
       </div>
       <div class="scroll">
         <table>
@@ -150,7 +162,9 @@
   function log(msg) {
     const el = $('log');
     const t = new Date().toLocaleTimeString('th-TH');
-    el.textContent = (el.textContent === 'พร้อม' ? '' : el.textContent + '\n') + '[' + t + '] ' + msg;
+    const lines = (el.textContent === 'พร้อม' ? [] : el.textContent.split('\n')).slice(-150);
+    lines.push('[' + t + '] ' + msg);
+    el.textContent = lines.join('\n');
     el.scrollTop = el.scrollHeight;
   }
 
@@ -182,6 +196,7 @@
   $('logout').addEventListener('click', function () {
     if (busy) return;
     store('faceAdminKey', null);
+    setAuto(false);
     KEY = '';
     $('key').value = '';
     show('login');
@@ -199,6 +214,8 @@
       log('กำลังโหลดโมเดลหาใบหน้า…');
       FaceCore.load().then(function () { log('โหลดโมเดลเสร็จ พร้อมสร้างดัชนี'); })
         .catch(function (e) { log('โหลดโมเดลไม่ได้: ' + errMsg(e)); });
+      initLocal();
+      if (load('faceAuto')) setAuto(true);
     } catch (e) {
       $('loginErr').textContent = errMsg(e);
       store('faceAdminKey', null);
@@ -315,8 +332,10 @@
     stopFlag = false;
     try {
       await FaceCore.load();
+      localFiles = (await localReady(false)) ? await scanLocal() : null;
       for (let i = 0; i < list.length && !stopFlag; i++) await processEvent(list[i]);
-      log(stopFlag ? 'หยุดแล้ว (รูปที่ทำแล้วถูกบันทึกไว้ กดทำต่อได้ภายหลัง)' : '✅ เสร็จทั้งหมด ผู้ปกครองค้นหาได้แล้ว');
+      log(stopFlag ? 'หยุดแล้ว (รูปที่ทำแล้วถูกบันทึกไว้ กดทำต่อได้ภายหลัง)' : '✅ เสร็จ ผู้ปกครองค้นหารูปชุดนี้ได้แล้ว');
+      if (stopFlag && $('autoMode').checked) setAuto(false);
     } catch (e) {
       log('❌ ' + errMsg(e));
     } finally {
@@ -325,10 +344,137 @@
     }
   }
 
-  function fetchImg(id) {
-    const p = call('image', { fileId: id }).then(FaceCore.loadImage);
-    p.catch(function () {});
-    return p;
+  /* ---------- อ่านรูปจากโฟลเดอร์ในเครื่อง (Chrome / Edge) ---------- */
+  let localDir = null, localFiles = null;
+
+  function idb(mode, fn) {
+    return new Promise(function (resolve, reject) {
+      const req = indexedDB.open('faceAdmin', 1);
+      req.onupgradeneeded = function () { req.result.createObjectStore('kv'); };
+      req.onerror = function () { reject(req.error); };
+      req.onsuccess = function () {
+        const tx = req.result.transaction('kv', mode);
+        const r = fn(tx.objectStore('kv'));
+        tx.oncomplete = function () { resolve(r && r.result); };
+        tx.onerror = function () { reject(tx.error); };
+      };
+    });
+  }
+
+  async function initLocal() {
+    if (!window.showDirectoryPicker) {
+      $('pickLocal').hidden = true;
+      $('localStatus').textContent = 'อ่านจากโฟลเดอร์ในเครื่องได้เฉพาะ Chrome / Edge บนคอม (ตอนนี้จะดึงรูปจาก Drive แทน)';
+      return;
+    }
+    try { localDir = await idb('readonly', function (st) { return st.get('dir'); }) || null; } catch (e) {}
+    updateLocalStatus();
+  }
+
+  async function localReady(ask) {
+    if (!localDir) return false;
+    try {
+      const o = { mode: 'read' };
+      if ((await localDir.queryPermission(o)) === 'granted') return true;
+      if (ask && (await localDir.requestPermission(o)) === 'granted') return true;
+    } catch (e) {}
+    return false;
+  }
+
+  async function updateLocalStatus() {
+    if (!localDir) return;
+    const ok = await localReady(false);
+    $('pickLocal').textContent = ok ? 'เปลี่ยนโฟลเดอร์' : 'อนุญาตให้อ่านโฟลเดอร์ "' + localDir.name + '"';
+    $('localStatus').textContent = ok ? '✅ อ่านรูปจากโฟลเดอร์ในเครื่อง: ' + localDir.name : 'กดปุ่มเพื่ออนุญาตอีกครั้ง (เบราว์เซอร์ถามทุกครั้งที่เปิดหน้าใหม่)';
+  }
+
+  $('pickLocal').addEventListener('click', async function () {
+    try {
+      if (localDir && !(await localReady(false))) {
+        if (await localReady(true)) { updateLocalStatus(); return; }
+      }
+      localDir = await window.showDirectoryPicker({ id: 'facephotos', mode: 'read' });
+      try { await idb('readwrite', function (st) { return st.put(localDir, 'dir'); }); } catch (e) {}
+      log('ใช้โฟลเดอร์ในเครื่อง: ' + localDir.name);
+      updateLocalStatus();
+    } catch (e) { /* ผู้ใช้กดยกเลิก */ }
+  });
+
+  /** รายการรูปในโฟลเดอร์ในเครื่อง (ลึกสุด 2 ชั้น) แยกตามโฟลเดอร์ */
+  async function scanLocal() {
+    const out = [];
+    async function walk(dir, depth) {
+      const files = new Map();
+      for await (const [name, h] of dir.entries()) {
+        if (h.kind === 'file') { if (/\.(jpe?g|png|webp)$/i.test(name)) files.set(name, h); }
+        else if (depth > 0) await walk(h, depth - 1);
+      }
+      if (files.size) out.push(files);
+    }
+    try { await walk(localDir, 2); } catch (e) { log('อ่านโฟลเดอร์ในเครื่องไม่ได้: ' + errMsg(e)); return null; }
+    return out;
+  }
+
+  /** หาโฟลเดอร์ในเครื่องที่ตรงกับกิจกรรม จากชื่อไฟล์ที่ซ้ำกันมากที่สุด */
+  function matchLocal(pending) {
+    if (!localFiles) return null;
+    let best = null, score = 0;
+    localFiles.forEach(function (files) {
+      let s = 0;
+      pending.slice(0, 60).forEach(function (p) { if (files.has(p.name)) s++; });
+      if (s > score) { score = s; best = files; }
+    });
+    return score ? best : null;
+  }
+
+  function fetchImg(p, local) {
+    let job;
+    if (local && local.has(p.name)) {
+      job = local.get(p.name).getFile().then(function (f) { return FaceCore.fileToCanvas(f, 1600); })
+        .catch(function () { return call('image', { fileId: p.id }).then(FaceCore.loadImage); });
+    } else {
+      job = call('image', { fileId: p.id }).then(FaceCore.loadImage);
+    }
+    job.catch(function () {});
+    return job;
+  }
+
+  /* ---------- โหมดอัตโนมัติ ---------- */
+  let autoTimer = null, wakeLock = null;
+
+  $('autoMode').addEventListener('change', function () { setAuto($('autoMode').checked); });
+
+  function setAuto(on) {
+    store('faceAuto', on ? '1' : null);
+    $('autoMode').checked = on;
+    clearTimeout(autoTimer);
+    if (on) { keepAwake(); log('เปิดโหมดอัตโนมัติ'); autoTick(); }
+    else {
+      if (wakeLock) { wakeLock.release().catch(function () {}); wakeLock = null; }
+      $('autoStatus').textContent = 'เปิดหน้านี้ทิ้งไว้บนโน้ตบุ๊ก ระบบตรวจรูปใหม่ทุก 1 นาที';
+    }
+  }
+
+  async function keepAwake() {
+    try { if (navigator.wakeLock && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', function () { wakeLock = null; }); } } catch (e) {}
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && $('autoMode').checked) keepAwake();
+  });
+
+  async function autoTick() {
+    if (!$('autoMode').checked) return;
+    if (!busy && KEY) {
+      try {
+        await refresh();
+        const list = events.filter(function (ev) { return ev.pending > 0; });
+        if (list.length) await runJobs(list);
+        $('autoStatus').textContent = '🟢 ทำงานอยู่ · ตรวจล่าสุด ' + new Date().toLocaleTimeString('th-TH') + ' · ปิดแท็บนี้เมื่อจะหยุด';
+      } catch (e) {
+        $('autoStatus').textContent = '⚠️ ' + errMsg(e) + ' (จะลองใหม่ใน 1 นาที)';
+      }
+    }
+    autoTimer = setTimeout(autoTick, 60000);
   }
 
   async function processEvent(ev) {
@@ -337,11 +483,13 @@
     if (!pending.length) return;
     let batch = {}, inBatch = 0, faces = 0, done = 0;
     const t0 = Date.now();
-    let next = fetchImg(pending[0].id);
+    const local = matchLocal(pending);
+    if (local) log(ev.name + ': อ่านรูปจากโฟลเดอร์ในเครื่อง');
+    let next = fetchImg(pending[0], local);
     for (let i = 0; i < pending.length && !stopFlag; i++) {
       const p = pending[i];
       const cur = next;
-      next = i + 1 < pending.length ? fetchImg(pending[i + 1].id) : null;
+      next = i + 1 < pending.length ? fetchImg(pending[i + 1], local) : null;
       try {
         const img = await cur;
         const fs = await FaceCore.detect(img, { minConfidence: 0.45, minFacePx: 36 });
