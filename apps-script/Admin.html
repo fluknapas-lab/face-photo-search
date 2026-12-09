@@ -12,6 +12,7 @@
   h1 { margin:0 0 4px; font-size:24px; }
   .sub { color:var(--muted); margin:0 0 18px; }
   .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:14px; }
+  input[type=text] { font:inherit; padding:9px 12px; border:1px solid var(--line); border-radius:8px; }
   input[type=password] { font:inherit; padding:9px 12px; border:1px solid var(--line); border-radius:8px; width:240px; }
   button { font:inherit; padding:8px 14px; border-radius:8px; border:1px solid var(--line); background:#fff; cursor:pointer; }
   button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
@@ -37,13 +38,36 @@
   <h1>แอดมิน: สร้างดัชนีใบหน้า</h1>
   <p class="sub">หลัง export รูปจาก Lightroom ลง Google Drive แล้ว ให้เปิดหน้านี้แล้วกดสร้างดัชนี เปิดแท็บนี้ค้างไว้จนเสร็จ</p>
 
-  <section class="card" id="login">
+  <section class="card" id="setup" hidden>
+    <b>ตั้งรหัสแอดมินครั้งแรก</b>
+    <p class="sub" style="margin:6px 0 10px">รหัสนี้ใช้เข้าหน้าแอดมินครั้งต่อไป จดไว้ให้ดี (อย่างน้อย 6 ตัวอักษร)</p>
+    <input type="password" id="newKey" placeholder="รหัสแอดมินใหม่">
+    <input type="password" id="newKey2" placeholder="พิมพ์รหัสอีกครั้ง">
+    <button class="primary" id="setupBtn">ตั้งรหัส</button>
+    <span id="setupErr" class="err"></span>
+  </section>
+
+  <section class="card" id="login" hidden>
     <input type="password" id="key" placeholder="รหัสแอดมิน">
     <button class="primary" id="loginBtn">เข้าสู่ระบบ</button>
     <span id="loginErr" class="err"></span>
   </section>
 
   <div id="panel" hidden>
+    <section class="card">
+      <b>โฟลเดอร์รูปจาก Google Drive</b>
+      <p class="sub" style="margin:6px 0 10px">แปะลิงก์โฟลเดอร์ (คลิกขวาที่โฟลเดอร์ใน Drive → แชร์ → คัดลอกลิงก์)<br>
+        โฟลเดอร์ที่มีรูป = 1 งาน · โฟลเดอร์ที่มีแต่โฟลเดอร์ย่อย = โฟลเดอร์หลัก (โฟลเดอร์ย่อยแต่ละอันเป็นงาน และระบบเจองานใหม่เอง)</p>
+      <div class="toolbar">
+        <input type="text" id="folderLink" placeholder="https://drive.google.com/drive/folders/..." style="flex:1;min-width:240px">
+        <button class="primary" id="addFolder">เพิ่มโฟลเดอร์</button>
+      </div>
+      <div id="addMsg"></div>
+      <table style="margin-top:6px">
+        <tbody id="sources"></tbody>
+      </table>
+    </section>
+
     <section class="card">
       <div class="toolbar">
         <button class="primary" id="runAll">สร้างดัชนีรูปใหม่ทุกงาน</button>
@@ -81,6 +105,65 @@
 
   try { $('key').value = localStorage.getItem('faceAdminKey') || ''; } catch (e) {}
 
+  run('adminStatus').then(function (st) {
+    if (st.needSetup) { $('setup').hidden = false; }
+    else {
+      $('login').hidden = false;
+      if ($('key').value) login();
+    }
+  }).catch(function (e) { $('login').hidden = false; $('loginErr').textContent = errMsg(e); });
+
+  $('setupBtn').addEventListener('click', async function () {
+    const a = $('newKey').value.trim(), b = $('newKey2').value.trim();
+    $('setupErr').textContent = '';
+    if (a.length < 6) { $('setupErr').textContent = 'รหัสต้องยาวอย่างน้อย 6 ตัวอักษร'; return; }
+    if (a !== b) { $('setupErr').textContent = 'รหัสสองช่องไม่ตรงกัน'; return; }
+    try {
+      await run('adminSetup', a);
+      $('setup').hidden = true;
+      $('key').value = a;
+      $('login').hidden = false;
+      login();
+    } catch (e) { $('setupErr').textContent = errMsg(e); }
+  });
+
+  $('addFolder').addEventListener('click', addFolder);
+  $('folderLink').addEventListener('keydown', function (e) { if (e.key === 'Enter') addFolder(); });
+
+  async function addFolder() {
+    const link = $('folderLink').value.trim();
+    const msg = $('addMsg');
+    msg.className = '';
+    if (!link) { msg.className = 'err'; msg.textContent = 'แปะลิงก์โฟลเดอร์ก่อน'; return; }
+    msg.textContent = 'กำลังตรวจโฟลเดอร์…';
+    try {
+      const r = await run('adminAddFolder', KEY, link);
+      $('folderLink').value = '';
+      msg.textContent = 'เพิ่ม "' + r.name + '" แล้ว (' + (r.type === 'event' ? 'งานเดียว' : 'โฟลเดอร์หลัก') + ') กด "สร้างดัชนีรูปใหม่ทุกงาน" ด้านล่างได้เลย';
+      log('เพิ่มโฟลเดอร์ ' + r.name);
+      await refresh();
+    } catch (e) {
+      msg.className = 'err';
+      msg.textContent = errMsg(e);
+    }
+  }
+
+  function renderSources(list) {
+    $('sources').innerHTML = list.length ? list.map(function (s) {
+      return '<tr><td><a href="https://drive.google.com/drive/folders/' + esc(s.id) + '">' + esc(s.name) + '</a></td>' +
+        '<td style="color:var(--muted);font-size:13px">' + (s.type === 'event' ? 'งานเดียว' : 'โฟลเดอร์หลัก') + '</td>' +
+        '<td style="text-align:right"><button data-remove="' + esc(s.id) + '">เอาออก</button></td></tr>';
+    }).join('') : '<tr><td style="color:var(--muted)">ยังไม่มีโฟลเดอร์ แปะลิงก์ด้านบนเพื่อเริ่ม</td></tr>';
+  }
+
+  $('sources').addEventListener('click', async function (e) {
+    const b = e.target.closest('button[data-remove]');
+    if (!b || busy) return;
+    if (!confirm('เอาโฟลเดอร์นี้ออกจากระบบ? (รูปใน Drive ไม่ถูกลบ)')) return;
+    try { await run('adminRemoveFolder', KEY, b.dataset.remove); await refresh(); }
+    catch (err) { log(errMsg(err)); }
+  });
+
   function log(msg) {
     const el = $('log');
     const t = new Date().toLocaleTimeString('th-TH');
@@ -109,19 +192,20 @@
   async function refresh() {
     const res = await run('adminListEvents', KEY);
     events = res.events;
-    $('parentLink').textContent = res.url || '(ยังไม่ได้ตั้ง PUBLIC_SITE_URL ใน Script Properties)';
+    renderSources(res.sources || []);
+    $('parentLink').textContent = res.url || 'https://fluknapas-lab.github.io/face-photo-search/';
     $('apiLink').textContent = res.api || '-';
     renderRows();
   }
 
   function renderRows() {
     if (!events.length) {
-      $('rows').innerHTML = '<tr><td colspan="6">ยังไม่มีโฟลเดอร์งานในโฟลเดอร์หลัก</td></tr>';
+      $('rows').innerHTML = '<tr><td colspan="6">ยังไม่มีงาน เพิ่มโฟลเดอร์ด้านบนก่อน</td></tr>';
       return;
     }
     $('rows').innerHTML = events.map(function (ev, i) {
       return '<tr><td>' + esc(ev.name) +
-        (ev.shared ? '' : '<br><span class="warn">⚠️ โฟลเดอร์นี้ยังไม่ได้แชร์แบบ "ทุกคนที่มีลิงก์" ผู้ปกครองจะดูรูปไม่ได้</span>') +
+        (ev.shared ? '' : '<br><span class="warn">⚠️ ยังไม่ได้แชร์แบบ "ทุกคนที่มีลิงก์" ผู้ปกครองจะดูรูปไม่ได้</span> <button data-share="' + i + '">เปิดแชร์</button>') +
         '</td><td class="n">' + ev.total + '</td><td class="n ok">' + ev.done + '</td>' +
         '<td class="n ' + (ev.pending ? 'pend' : '') + '">' + ev.pending + '</td><td class="n">' + ev.faces + '</td>' +
         '<td><button data-run="' + i + '"' + (ev.pending ? '' : ' disabled') + '>ทำรูปใหม่</button> ' +
@@ -132,7 +216,11 @@
   $('rows').addEventListener('click', async function (e) {
     const b = e.target.closest('button');
     if (!b || busy) return;
-    if (b.dataset.run != null) {
+    if (b.dataset.share != null) {
+      const ev = events[+b.dataset.share];
+      try { await run('adminShareFolder', KEY, ev.id); log('เปิดแชร์ ' + ev.name + ' แล้ว'); await refresh(); }
+      catch (err) { log('❌ ' + errMsg(err)); }
+    } else if (b.dataset.run != null) {
       await runJobs([events[+b.dataset.run]]);
     } else if (b.dataset.reset != null) {
       const ev = events[+b.dataset.reset];

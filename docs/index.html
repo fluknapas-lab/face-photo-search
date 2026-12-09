@@ -90,6 +90,7 @@
   </section>
 
   <p class="privacy">🔒 รูปที่ใช้ค้นหาถูกประมวลผลบนเครื่องของคุณเท่านั้น ไม่มีการส่งหรือบันทึกไว้ที่ใด</p>
+  <p class="privacy"><a id="adminLink" href="#" target="_blank" rel="noopener" style="color:var(--muted)">⚙️ สำหรับแอดมิน</a></p>
 </main>
 
 <div id="lightbox" hidden>
@@ -120,6 +121,9 @@
     if (data && data.error) throw new Error(data.error);
     return data;
   }
+
+  if (API_URL && API_URL.indexOf('ใส่') < 0) $('adminLink').href = API_URL;
+  else $('adminLink').hidden = true;
 
   const thumb = function (id, w) { return 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(id) + '&sz=w' + w; };
   const dlUrl = function (id) { return 'https://drive.google.com/uc?export=download&id=' + encodeURIComponent(id); };

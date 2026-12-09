@@ -1,24 +1,21 @@
 /******************************************************
  * เว็บค้นหารูปนักเรียนด้วยใบหน้า — ฝั่ง Google Apps Script
  * ----------------------------------------------------
- * ไม่ต้องแก้โค้ด ให้ตั้งค่าที่ Project Settings → Script Properties:
- *   ROOT_FOLDER_ID   ID โฟลเดอร์หลักใน Drive (โฟลเดอร์ย่อยข้างใน = แต่ละงาน)
- *   ADMIN_KEY        รหัสเข้าหน้าแอดมิน
- *   SITE_TITLE       (ไม่บังคับ) ชื่อเว็บ
- *   PUBLIC_SITE_URL  (ไม่บังคับ) ลิงก์หน้าเว็บผู้ปกครองบน GitHub Pages
+ * ไม่ต้องแก้โค้ด ตั้งค่าทุกอย่างจากหน้าแอดมิน (เปิดลิงก์ /exec)
+ *  - เข้าครั้งแรกจะให้ตั้งรหัสแอดมิน
+ *  - แปะลิงก์โฟลเดอร์ Google Drive เพื่อเพิ่มรูป
+ *
+ * (ไม่บังคับ) Script Properties ที่รองรับ:
+ *   SITE_TITLE       ชื่อเว็บ
+ *   PUBLIC_SITE_URL  ลิงก์หน้าเว็บผู้ปกครองบน GitHub Pages
  ******************************************************/
 
-/* ---- ไม่ต้องแก้ส่วนล่างนี้ ---- */
 const THUMB_SIZE = 1600;  // ขนาดรูปที่ใช้หาใบหน้าตอนสร้างดัชนี (px ด้านยาว)
 
+function props_() { return PropertiesService.getScriptProperties(); }
 function cfg_(name, fallback) {
-  const v = PropertiesService.getScriptProperties().getProperty(name);
+  const v = props_().getProperty(name);
   return v ? v.trim() : (fallback || '');
-}
-function rootId_() {
-  const id = cfg_('ROOT_FOLDER_ID');
-  if (!id) throw new Error('ยังไม่ได้ตั้ง ROOT_FOLDER_ID ใน Script Properties');
-  return id;
 }
 function siteTitle_() { return cfg_('SITE_TITLE', 'ค้นหารูปลูกด้วยใบหน้า'); }
 
@@ -53,25 +50,43 @@ function include(name) {
 
 /* ================= ส่วนที่ผู้ปกครองเรียกใช้ ================= */
 
-/** รายชื่องานที่สร้างดัชนีแล้ว (ใหม่สุดก่อน) */
 function listEvents() {
   const events = allEvents_().filter(function (ev) { return !!indexFile_(ev.id, false); });
   return { title: siteTitle_(), events: events.map(function (ev) { return { id: ev.id, name: ev.name }; }) };
 }
 
-/** ดัชนีใบหน้าของงาน (ส่งกลับเป็นข้อความ JSON) */
 function getIndex(eventId) {
-  eventFolder_(eventId); // ตรวจว่าเป็นงานที่อยู่ในโฟลเดอร์หลักจริง
+  eventFolder_(eventId);
   const f = indexFile_(eventId, false);
   return f ? f.getBlob().getDataAsString() : JSON.stringify(emptyIndex_());
 }
 
 /* ================= ส่วนแอดมิน ================= */
 
+/** หน้าแอดมินถามว่าต้องตั้งรหัสครั้งแรกหรือยัง */
+function adminStatus() {
+  return { needSetup: !cfg_('ADMIN_KEY') };
+}
+
+/** ตั้งรหัสแอดมินครั้งแรก (ทำได้เฉพาะตอนที่ยังไม่มีรหัส) */
+function adminSetup(newKey) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    if (cfg_('ADMIN_KEY')) throw new Error('ตั้งรหัสแอดมินไปแล้ว');
+    newKey = String(newKey || '').trim();
+    if (newKey.length < 6) throw new Error('รหัสต้องยาวอย่างน้อย 6 ตัวอักษร');
+    props_().setProperty('ADMIN_KEY', newKey);
+    return true;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function adminListEvents(key) {
   checkKey_(key);
   const out = allEvents_().map(function (ev) {
-    const folder = eventFolder_(ev.id);
+    const folder = DriveApp.getFolderById(ev.id);
     const images = listImages_(folder);
     const idx = readIndex_(ev.id);
     const ids = {};
@@ -80,17 +95,70 @@ function adminListEvents(key) {
     Object.keys(idx.files).forEach(function (id) {
       if (ids[id]) { done++; faces += idx.files[id].f.length; }
     });
-    let shared = true;
-    try {
-      const a = folder.getSharingAccess();
-      shared = (a === DriveApp.Access.ANYONE_WITH_LINK || a === DriveApp.Access.ANYONE);
-    } catch (e) {}
-    return { id: ev.id, name: ev.name, total: images.length, done: done, pending: images.length - done, faces: faces, shared: shared };
+    return { id: ev.id, name: ev.name, total: images.length, done: done, pending: images.length - done, faces: faces, shared: isShared_(folder) };
   });
-  return { events: out, url: cfg_('PUBLIC_SITE_URL'), api: ScriptApp.getService().getUrl() };
+  const sources = sources_().map(function (s) {
+    let name = '(เปิดโฟลเดอร์ไม่ได้)';
+    try { name = DriveApp.getFolderById(s.id).getName(); } catch (e) {}
+    return { id: s.id, type: s.type, name: name };
+  });
+  return { events: out, sources: sources, url: cfg_('PUBLIC_SITE_URL'), api: ScriptApp.getService().getUrl() };
 }
 
-/** รายการรูปที่ยังไม่ได้ทำดัชนี + ลบรายการของรูปที่ถูกลบออกจากโฟลเดอร์แล้ว */
+/**
+ * เพิ่มโฟลเดอร์จากลิงก์ Google Drive
+ *  - ถ้าในโฟลเดอร์มีรูป → นับเป็น 1 งาน
+ *  - ถ้าไม่มีรูปแต่มีโฟลเดอร์ย่อย → เป็นโฟลเดอร์หลัก (โฟลเดอร์ย่อยแต่ละอัน = 1 งาน ระบบเจองานใหม่เอง)
+ */
+function adminAddFolder(key, link) {
+  checkKey_(key);
+  const id = parseFolderId_(link);
+  if (!id) throw new Error('ลิงก์ไม่ถูกต้อง ให้คัดลอกลิงก์โฟลเดอร์จาก Google Drive');
+  let folder;
+  try { folder = DriveApp.getFolderById(id); }
+  catch (e) { throw new Error('เปิดโฟลเดอร์นี้ไม่ได้ ตรวจว่าเป็นโฟลเดอร์ใน Drive ของบัญชีนี้ หรือแชร์ให้บัญชีนี้แล้ว'); }
+  const hasImages = folder.searchFiles("mimeType contains 'image/' and trashed = false").hasNext();
+  const hasSub = folder.getFolders().hasNext();
+  if (!hasImages && !hasSub) throw new Error('โฟลเดอร์ "' + folder.getName() + '" ยังไม่มีรูป');
+  const type = hasImages ? 'event' : 'root';
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const list = sources_().filter(function (s) { return s.id !== id; });
+    list.push({ id: id, type: type });
+    props_().setProperty('FOLDERS', JSON.stringify(list));
+  } finally {
+    lock.releaseLock();
+  }
+  return { id: id, name: folder.getName(), type: type, shared: isShared_(folder) };
+}
+
+function adminRemoveFolder(key, id) {
+  checkKey_(key);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    if (id === cfg_('ROOT_FOLDER_ID')) props_().deleteProperty('ROOT_FOLDER_ID');
+    const list = sources_(true).filter(function (s) { return s.id !== id; });
+    props_().setProperty('FOLDERS', JSON.stringify(list));
+  } finally {
+    lock.releaseLock();
+  }
+  return true;
+}
+
+/** เปิดแชร์โฟลเดอร์งานแบบ "ทุกคนที่มีลิงก์ดูได้" เพื่อให้ผู้ปกครองเห็นรูป */
+function adminShareFolder(key, eventId) {
+  checkKey_(key);
+  const folder = eventFolder_(eventId);
+  try {
+    folder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (e) {
+    throw new Error('เปิดแชร์ไม่ได้ (บัญชีองค์กรอาจไม่อนุญาตให้แชร์ออกนอกโรงเรียน): ' + e.message);
+  }
+  return isShared_(folder);
+}
+
 function adminPending(key, eventId) {
   checkKey_(key);
   const images = listImages_(eventFolder_(eventId));
@@ -111,7 +179,6 @@ function adminPending(key, eventId) {
   }
 }
 
-/** ดึงรูป (ย่อขนาด) มาเป็น data URL เพื่อให้เบราว์เซอร์หาใบหน้า */
 function adminGetImage(key, fileId) {
   checkKey_(key);
   const token = ScriptApp.getOAuthToken();
@@ -134,12 +201,11 @@ function adminGetImage(key, fileId) {
         }
       }
     }
-  } catch (e) { /* ถ้าดึงรูปย่อไม่ได้ ใช้ไฟล์จริงแทน */ }
+  } catch (e) { /* ใช้ไฟล์จริงแทน */ }
   const blob = DriveApp.getFileById(fileId).getBlob();
   return 'data:' + blob.getContentType() + ';base64,' + Utilities.base64Encode(blob.getBytes());
 }
 
-/** บันทึกผลใบหน้าเป็นชุด: entries = { fileId: { n: ชื่อไฟล์, f: [[128 ตัวเลข], ...] } } */
 function adminSaveBatch(key, eventId, entries) {
   checkKey_(key);
   eventFolder_(eventId);
@@ -156,7 +222,6 @@ function adminSaveBatch(key, eventId, entries) {
   }
 }
 
-/** ล้างดัชนีของงาน เพื่อทำใหม่ทั้งหมด */
 function adminResetEvent(key, eventId) {
   checkKey_(key);
   const f = indexFile_(eventId, false);
@@ -168,40 +233,67 @@ function adminResetEvent(key, eventId) {
 
 function checkKey_(key) {
   const k = cfg_('ADMIN_KEY');
-  if (!k) throw new Error('ยังไม่ได้ตั้ง ADMIN_KEY ใน Script Properties');
+  if (!k) throw new Error('ยังไม่ได้ตั้งรหัสแอดมิน');
   if (!key || key !== k) throw new Error('รหัสแอดมินไม่ถูกต้อง');
 }
 
-function root_() {
-  return DriveApp.getFolderById(rootId_());
+function parseFolderId_(link) {
+  link = String(link || '').trim();
+  let m = link.match(/\/folders\/([A-Za-z0-9_-]{10,})/) || link.match(/[?&]id=([A-Za-z0-9_-]{10,})/);
+  if (m) return m[1];
+  if (/^[A-Za-z0-9_-]{10,}$/.test(link)) return link;
+  return '';
 }
 
-/** งาน = โฟลเดอร์ย่อยในโฟลเดอร์หลัก (+ โฟลเดอร์หลักเอง ถ้ามีรูปอยู่ตรงนั้น) */
+/** รายการโฟลเดอร์ที่แอดมินเพิ่มไว้ [{id, type: 'event'|'root'}] */
+function sources_(withoutLegacy) {
+  let list = [];
+  try { list = JSON.parse(cfg_('FOLDERS', '[]')) || []; } catch (e) { list = []; }
+  const legacy = cfg_('ROOT_FOLDER_ID');
+  if (!withoutLegacy && legacy && !list.some(function (s) { return s.id === legacy; })) {
+    list.push({ id: legacy, type: 'root' });
+  }
+  return list;
+}
+
 function allEvents_() {
-  const root = root_();
   const out = [];
-  const it = root.getFolders();
-  while (it.hasNext()) {
-    const f = it.next();
-    out.push({ id: f.getId(), name: f.getName(), created: f.getDateCreated().getTime() });
+  const seen = {};
+  function add(f) {
+    const id = f.getId();
+    if (seen[id]) return;
+    seen[id] = true;
+    out.push({ id: id, name: f.getName(), created: f.getDateCreated().getTime() });
   }
+  sources_().forEach(function (s) {
+    let folder;
+    try { folder = DriveApp.getFolderById(s.id); if (folder.isTrashed()) return; } catch (e) { return; }
+    if (s.type === 'event') { add(folder); return; }
+    const it = folder.getFolders();
+    while (it.hasNext()) {
+      const sub = it.next();
+      if (!sub.isTrashed()) add(sub);
+    }
+    if (folder.searchFiles("mimeType contains 'image/' and trashed = false").hasNext()) add(folder);
+  });
   out.sort(function (a, b) { return b.created - a.created; });
-  if (root.searchFiles("mimeType contains 'image/' and trashed = false").hasNext()) {
-    out.push({ id: root.getId(), name: root.getName(), created: 0 });
-  }
   return out;
 }
 
 function eventFolder_(id) {
-  const root = rootId_();
   if (!id) throw new Error('ไม่พบงานนี้');
-  if (id === root) return root_();
-  const f = DriveApp.getFolderById(id);
-  const parents = f.getParents();
-  while (parents.hasNext()) {
-    if (parents.next().getId() === root) return f;
+  const ok = allEvents_().some(function (ev) { return ev.id === id; });
+  if (!ok) throw new Error('ไม่พบงานนี้');
+  return DriveApp.getFolderById(id);
+}
+
+function isShared_(folder) {
+  try {
+    const a = folder.getSharingAccess();
+    return a === DriveApp.Access.ANYONE_WITH_LINK || a === DriveApp.Access.ANYONE;
+  } catch (e) {
+    return true;
   }
-  throw new Error('ไม่พบงานนี้');
 }
 
 function listImages_(folder) {
@@ -217,8 +309,7 @@ function listImages_(folder) {
 
 /** ดัชนีเก็บแยกไว้ในโฟลเดอร์ส่วนตัว (ไม่อยู่ในโฟลเดอร์ที่แชร์ให้ผู้ปกครอง) */
 function indexFolder_() {
-  const props = PropertiesService.getScriptProperties();
-  const id = props.getProperty('INDEX_FOLDER_ID');
+  const id = cfg_('INDEX_FOLDER_ID');
   if (id) {
     try {
       const f = DriveApp.getFolderById(id);
@@ -226,7 +317,7 @@ function indexFolder_() {
     } catch (e) {}
   }
   const folder = DriveApp.createFolder('ดัชนีใบหน้า (ห้ามแชร์)');
-  props.setProperty('INDEX_FOLDER_ID', folder.getId());
+  props_().setProperty('INDEX_FOLDER_ID', folder.getId());
   return folder;
 }
 
