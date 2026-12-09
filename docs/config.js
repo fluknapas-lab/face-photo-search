@@ -1,5 +1,4 @@
-// ใส่ลิงก์ Web app ของ Apps Script (ลงท้ายด้วย /exec) — ดูได้จากหน้าแอดมิน
-// ลิงก์นี้ไม่ใช่ความลับ ใส่ขึ้น GitHub ได้
+// ลิงก์ Web app ของ Apps Script (ลงท้ายด้วย /exec) — ไม่ใช่ความลับ
 window.FACE_CONFIG = {
-  API_URL: 'ใส่ลิงก์_https://script.google.com/macros/s/.../exec'
+  API_URL: 'https://script.google.com/macros/s/AKfycbzBVPBluknS8oGzRtNxLyPzk9ozOj6S-iJ9VA2gYAK501mKOy46TisaNye2owA5h18I/exec'
 };
