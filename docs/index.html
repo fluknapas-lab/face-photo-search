@@ -238,7 +238,8 @@
     const nameOf = {};
     S.events.forEach(function (e) { nameOf[e.id] = e.name; });
     const rows = [];
-    let n = 0, sum = 0, sum2 = 0, old = 0;
+    const all = [];
+    let old = 0;
     ids.forEach(function (eid) {
       const idx = S.indexes[eid];
       old += idx.old;
@@ -246,7 +247,7 @@
         let best = -1;
         e.faces.forEach(function (face, k) {
           let v = FaceCore.similarity(q, face);
-          n++; sum += v; sum2 += v * v;
+          all.push(v);
           const px = e.s[k];
           if (px && px < 36) v -= (36 - px) / 36 * 0.12;   // หน้าเล็กมาก ข้อมูลไม่ชัด
           if (v > best) best = v;
@@ -255,16 +256,20 @@
       });
     });
     rows.sort(function (a, b) { return b.d - a.d; });
-    const mean = n ? sum / n : 0;
-    const std = n > 1 ? Math.sqrt(Math.max(0, sum2 / n - mean * mean)) : 0.1;
-    return { rows: rows, mean: mean, std: std, n: n, old: old };
+    // ค่ากลางแบบทนทาน (median / MAD) ไม่ถูกดึงสูงขึ้นแม้คนที่ค้นหาจะอยู่ในรูปจำนวนมาก
+    all.sort(function (a, b) { return a - b; });
+    const n = all.length;
+    const med = n ? all[n >> 1] : 0;
+    const dev = all.map(function (v) { return Math.abs(v - med); }).sort(function (a, b) { return a - b; });
+    const spread = n ? dev[n >> 1] * 1.4826 : 0.1;
+    return { rows: rows, mean: med, std: spread, n: n, old: old };
   }
 
   /** แถบเลื่อน 0 (แม่นยำ) → 100 (เจอมากขึ้น) แปลงเป็นเกณฑ์ความคล้าย */
   function cutoff(res) {
     const v = parseFloat($('thr').value) / 100;
     let cut = 0.50 - v * 0.22;                                  // 0.50 … 0.28
-    if (res.n >= 40) cut = Math.max(cut, res.mean + (3.5 - 1.5 * v) * res.std);
+    if (res.n >= 40) cut = Math.max(cut, Math.min(0.5, res.mean + (4 - 1.5 * v) * res.std));
     return cut;
   }
 

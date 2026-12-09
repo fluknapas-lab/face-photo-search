@@ -6,13 +6,22 @@
  */
 const FaceCore = (function () {
   const ORT_VER = '1.31.1';
-  const BASE = new URL('.', (document.currentScript && document.currentScript.src) || location.href).href;
+  const HAS_DOC = typeof document !== 'undefined';
+  const BASE = new URL('.', (HAS_DOC && document.currentScript && document.currentScript.src) || self.location.href).href;
   const DET_URL = BASE + 'models/det_500m.onnx';
   const REC_URL = BASE + 'models/w600k_mbf.onnx';
   const MODEL = 2; // รุ่นของดัชนี (ดัชนีเก่าจาก face-api = ไม่มีค่า m)
   const DST = [[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]];
 
   let ready = null, det = null, rec = null;
+
+  /** ใช้ได้ทั้งในหน้าเว็บและใน Web Worker */
+  function makeCanvas(w, h) {
+    if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(w, h);
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    return c;
+  }
 
   function load() {
     if (!ready) {
@@ -44,8 +53,7 @@ const FaceCore = (function () {
     const s = size / Math.max(d.w, d.h);
     const nw = Math.round(d.w * s), nh = Math.round(d.h * s);
     const W = Math.ceil(nw / 32) * 32, H = Math.ceil(nh / 32) * 32;
-    const c = document.createElement('canvas');
-    c.width = W; c.height = H;
+    const c = makeCanvas(W, H);
     const ctx = c.getContext('2d', { willReadFrequently: true });
     ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
     ctx.imageSmoothingQuality = 'high';
@@ -105,8 +113,7 @@ const FaceCore = (function () {
     if (!faces.length) return [];
     const S = 112, N = S * S;
     const data = new Float32Array(faces.length * 3 * N);
-    const c = document.createElement('canvas');
-    c.width = c.height = S;
+    const c = makeCanvas(S, S);
     const ctx = c.getContext('2d', { willReadFrequently: true });
     ctx.imageSmoothingQuality = 'high';
     faces.forEach(function (f, i) {

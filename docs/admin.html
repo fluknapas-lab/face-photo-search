@@ -348,7 +348,7 @@
     setBusy(true);
     stopFlag = false;
     try {
-      await FaceCore.load();
+      if (!(await poolInit())) await FaceCore.load();
       localFiles = (await localReady(false)) ? await scanLocal() : null;
       for (let i = 0; i < list.length && !stopFlag; i++) await processEvent(list[i]);
       log(stopFlag ? 'หยุดแล้ว (รูปที่ทำแล้วถูกบันทึกไว้ กดทำต่อได้ภายหลัง)' : '✅ เสร็จ ผู้ปกครองค้นหารูปชุดนี้ได้แล้ว');
@@ -444,16 +444,82 @@
     return score ? best : null;
   }
 
-  function fetchImg(p, local) {
-    let job;
-    if (local && local.has(p.name)) {
-      job = local.get(p.name).getFile().then(function (f) { return FaceCore.fileToCanvas(f, 1600); })
-        .catch(function () { return call('image', { fileId: p.id }).then(FaceCore.loadImage); });
-    } else {
-      job = call('image', { fileId: p.id }).then(FaceCore.loadImage);
+  /* ---------- ทำงานพร้อมกันหลายแกนด้วย Web Worker ---------- */
+  const DETECT_OPTS = { detSize: 1280, minConfidence: 0.5, minFacePx: 24 };
+  const pool = { workers: [], idle: [], queue: [], cb: {}, seq: 0, ok: null };
+
+  function canUseWorkers() {
+    return typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined' && typeof createImageBitmap !== 'undefined';
+  }
+
+  function poolNext() {
+    while (pool.idle.length && pool.queue.length) {
+      const w = pool.idle.pop(), j = pool.queue.shift();
+      w.postMessage(j);
     }
-    job.catch(function () {});
+  }
+
+  function poolRun(job) {
+    return new Promise(function (resolve) {
+      job.id = ++pool.seq;
+      pool.cb[job.id] = resolve;
+      pool.queue.push(job);
+      poolNext();
+    });
+  }
+
+  /** สร้าง worker ตามจำนวนแกน CPU (เหลือไว้ 1 แกนให้เครื่อง) แล้วทดสอบว่าใช้ได้ */
+  async function poolInit() {
+    if (pool.ok != null) return pool.ok;
+    if (!canUseWorkers()) return (pool.ok = false);
+    const n = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 2) - 1));
+    for (let i = 0; i < n; i++) {
+      const w = new Worker('face-worker.js');
+      w.onmessage = function (e) {
+        const r = e.data, done = pool.cb[r.id];
+        delete pool.cb[r.id];
+        pool.idle.push(w);
+        poolNext();
+        if (done) done(r);
+      };
+      w.onerror = function (e) { log('worker ผิดพลาด: ' + (e.message || 'unknown')); };
+      pool.workers.push(w);
+      pool.idle.push(w);
+    }
+    try {
+      const res = await Promise.all(pool.workers.map(function () { return poolRun({ warmup: true }); }));
+      pool.ok = res.every(function (r) { return r.ok; });
+    } catch (e) { pool.ok = false; }
+    if (pool.ok) log('ใช้ ' + n + ' แกนประมวลผลพร้อมกัน');
+    else {
+      log('เบราว์เซอร์นี้ทำหลายแกนไม่ได้ ใช้แกนเดียวแทน');
+      pool.workers.forEach(function (w) { w.terminate(); });
+      pool.workers = []; pool.idle = [];
+    }
+    return pool.ok;
+  }
+
+  let mainLock = Promise.resolve();
+  function analyzeMain(msg) {
+    const job = mainLock.then(async function () {
+      const img = msg.blob ? await FaceCore.fileToCanvas(msg.blob, 1600) : await FaceCore.loadImage(msg.url);
+      const fs = await FaceCore.detect(img, DETECT_OPTS);
+      return { faces: fs.map(function (f) { return { c: FaceCore.compact(f.d), px: Math.round(f.px) }; }) };
+    });
+    mainLock = job.catch(function () {});
     return job;
+  }
+
+  /** ดึงรูป (จากเครื่อง หรือจาก Drive) แล้วหาใบหน้า */
+  async function analyzePhoto(p, local) {
+    let msg = null;
+    if (local && local.has(p.name)) {
+      try { msg = { blob: await local.get(p.name).getFile() }; } catch (e) {}
+    }
+    if (!msg) msg = { url: await call('image', { fileId: p.id }) };
+    const r = pool.ok ? await poolRun(Object.assign(msg, { opts: DETECT_OPTS })) : await analyzeMain(msg);
+    if (r.error) throw new Error(r.error);
+    return r.faces;
   }
 
   /* ---------- โหมดอัตโนมัติ ---------- */
@@ -508,10 +574,8 @@
     const t0 = Date.now();
     const local = matchLocal(pending);
     if (local) log(ev.name + ': อ่านรูปจากโฟลเดอร์ในเครื่อง');
-    const AHEAD = local ? 3 : 6;           // ดึงรูปล่วงหน้าพร้อมกันหลายรูป
-    const queue = [];
-    for (let j = 0; j < Math.min(AHEAD, pending.length); j++) queue.push(fetchImg(pending[j], local));
-    let saving = Promise.resolve();
+    const lanes = pool.ok ? pool.workers.length * 2 + (local ? 0 : 4) : (local ? 2 : 6);
+    let saving = Promise.resolve(), next = 0;
     function flush() {
       const b = batch, n = inBatch;
       batch = {}; inBatch = 0;
@@ -522,27 +586,27 @@
           inBatch += n;
         });
     }
-    for (let i = 0; i < pending.length && !stopFlag; i++) {
-      const p = pending[i];
-      const cur = queue.shift();
-      if (i + AHEAD < pending.length) queue.push(fetchImg(pending[i + AHEAD], local));
-      try {
-        const img = await cur;
-        const fs = await FaceCore.detect(img, { detSize: 1280, minConfidence: 0.5, minFacePx: 24 });
-        batch[p.id] = { m: FaceCore.MODEL, n: p.name, f: fs.map(function (f) { return FaceCore.compact(f.d); }), s: fs.map(function (f) { return Math.round(f.px); }) };
-        inBatch++;
-        faces += fs.length;
-      } catch (e) {
-        log('ข้าม ' + p.name + ': ' + errMsg(e));
+    async function lane() {
+      while (next < pending.length && !stopFlag) {
+        const p = pending[next++];
+        try {
+          const fs = await analyzePhoto(p, local);
+          batch[p.id] = { m: FaceCore.MODEL, n: p.name, f: fs.map(function (f) { return f.c; }), s: fs.map(function (f) { return f.px; }) };
+          inBatch++;
+          faces += fs.length;
+        } catch (e) {
+          log('ข้าม ' + p.name + ': ' + errMsg(e));
+        }
+        done++;
+        const per = (Date.now() - t0) / done;
+        const left = Math.max(0, Math.round(per * (pending.length - done) / 60000));
+        $('barFill').style.width = (done / pending.length * 100).toFixed(1) + '%';
+        $('progText').textContent = ev.name + ' — ' + done + '/' + pending.length + ' รูป · เจอ ' + faces + ' ใบหน้า · ' +
+          (per / 1000).toFixed(2) + ' วิ/รูป · เหลืออีกประมาณ ' + left + ' นาที' + (local ? ' · อ่านจากเครื่อง' : ' · ดึงจาก Drive');
+        if (inBatch >= 25) flush();
       }
-      done++;
-      const per = (Date.now() - t0) / done;
-      const left = Math.max(0, Math.round(per * (pending.length - done) / 60000));
-      $('barFill').style.width = (done / pending.length * 100).toFixed(1) + '%';
-      $('progText').textContent = ev.name + ' — ' + done + '/' + pending.length + ' รูป · เจอ ' + faces + ' ใบหน้า · ' +
-        (per / 1000).toFixed(1) + ' วิ/รูป · เหลืออีกประมาณ ' + left + ' นาที' + (local ? ' · อ่านจากเครื่อง' : ' · ดึงจาก Drive');
-      if (inBatch >= 25) flush();
     }
+    await Promise.all(Array.from({ length: lanes }, lane));
     await saving;
     if (inBatch) { flush(); await saving; }
     if (inBatch) await call('save', { id: ev.id, entries: batch });
