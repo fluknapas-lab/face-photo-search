@@ -505,8 +505,8 @@
       if (i + AHEAD < pending.length) queue.push(fetchImg(pending[i + AHEAD], local));
       try {
         const img = await cur;
-        const fs = await FaceCore.detect(img, { minConfidence: 0.45, minFacePx: 36 });
-        batch[p.id] = { n: p.name, f: fs.map(function (f) { return FaceCore.compact(f.d); }) };
+        const fs = await FaceCore.detect(img, { minConfidence: 0.5, minFacePx: 40 });
+        batch[p.id] = { n: p.name, f: fs.map(function (f) { return FaceCore.compact(f.d); }), s: fs.map(function (f) { return Math.round(f.px); }) };
         inBatch++;
         faces += fs.length;
       } catch (e) {

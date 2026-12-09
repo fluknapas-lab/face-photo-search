@@ -78,7 +78,7 @@
       <h2 id="resTitle"></h2>
       <div class="tune">
         <span>แม่นยำ</span>
-        <input type="range" id="thr" min="0.40" max="0.60" step="0.01" value="0.50">
+        <input type="range" id="thr" min="0" max="100" step="1" value="40">
         <span>เจอมากขึ้น</span>
       </div>
     </div>
@@ -219,39 +219,45 @@
     }
   }
 
-  /** เทียบใบหน้ากับทุกรูป แล้วขยายผลด้วยรูปที่มั่นใจมาก (ช่วยให้เจอรูปมุมอื่นๆ) */
+  /**
+   * เทียบใบหน้ากับทุกรูป
+   * หน้าเด็กในโมเดลนี้มักมีระยะห่างใกล้กันมาก จึงไม่ใช้เกณฑ์ตายตัว
+   * แต่ดูว่าใบหน้าไหน "ใกล้กว่าหน้าคนอื่นๆ ในงานนั้นอย่างชัดเจน" (ต่ำกว่าค่าเฉลี่ยหลายเท่าของส่วนเบี่ยงเบน)
+   * และหักคะแนนใบหน้าที่เล็กเกินไป (ไกลกล้อง ข้อมูลไม่ชัด)
+   */
   function match(q, ids) {
     const nameOf = {};
     S.events.forEach(function (e) { nameOf[e.id] = e.name; });
     const rows = [];
+    let n = 0, sum = 0, sum2 = 0;
     ids.forEach(function (eid) {
       const files = S.indexes[eid].files || {};
       Object.keys(files).forEach(function (fid) {
         const e = files[fid];
         if (!e.f || !e.f.length) return;
-        let best = 9, bestFace = null;
-        e.f.forEach(function (face) {
-          const d = FaceCore.distance(q, face);
-          if (d < best) { best = d; bestFace = face; }
+        let best = 9;
+        e.f.forEach(function (face, k) {
+          let d = FaceCore.distance(q, face);
+          n++; sum += d; sum2 += d * d;
+          const px = e.s && e.s[k];
+          if (px && px < 70) d += (70 - px) / 70 * 0.12;
+          if (d < best) best = d;
         });
-        rows.push({ id: fid, name: e.n, event: nameOf[eid], d: best, face: bestFace, faces: e.f });
+        rows.push({ id: fid, name: e.n, event: nameOf[eid], d: best });
       });
     });
-    const anchors = rows.filter(function (r) { return r.d < 0.42; })
-      .sort(function (a, b) { return a.d - b.d; }).slice(0, 8)
-      .map(function (r) { return r.face; });
-    if (anchors.length) {
-      rows.forEach(function (r) {
-        r.faces.forEach(function (face) {
-          anchors.forEach(function (a) {
-            const d = FaceCore.distance(a, face) + 0.04;
-            if (d < r.d) r.d = d;
-          });
-        });
-      });
-    }
     rows.sort(function (a, b) { return a.d - b.d; });
-    return rows;
+    const mean = n ? sum / n : 0.6;
+    const std = n > 1 ? Math.sqrt(Math.max(0, sum2 / n - mean * mean)) : 0.1;
+    return { rows: rows, mean: mean, std: std, n: n };
+  }
+
+  /** แถบเลื่อน 0 (แม่นยำ) → 100 (เจอมากขึ้น) แปลงเป็นเกณฑ์ */
+  function cutoff(res) {
+    const v = parseFloat($('thr').value) / 100;
+    if (res.n < 40) return 0.36 + v * 0.14;          // ใบหน้าน้อย ใช้เกณฑ์ตายตัว
+    const k = 3.6 - v * 2.0;                          // 3.6σ … 1.6σ ใต้ค่าเฉลี่ย
+    return Math.min(0.5, res.mean - k * res.std);
   }
 
   function tile(r, showEvent) {
@@ -263,11 +269,12 @@
   }
 
   function render() {
-    const thr = parseFloat($('thr').value);
+    const res = S.lastResults || { rows: [] };
+    const thr = cutoff(res);
     const showEvent = $('eventSel').value === ALL;
-    const rows = S.lastResults || [];
+    const rows = res.rows;
     const hit = rows.filter(function (r) { return r.d < thr; });
-    const maybe = rows.filter(function (r) { return r.d >= thr && r.d < thr + 0.07; }).slice(0, 40);
+    const maybe = rows.filter(function (r) { return r.d >= thr && r.d < thr + Math.max(0.03, res.std || 0.04); }).slice(0, 30);
     $('results').hidden = false;
     $('resTitle').textContent = hit.length ? 'เจอ ' + hit.length + ' รูป' : 'ยังไม่เจอรูปที่ตรง';
     $('grid').innerHTML = hit.length
